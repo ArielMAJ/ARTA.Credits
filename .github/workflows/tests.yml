@@ -36,7 +36,7 @@ jobs:
           git fetch --quiet origin "$GITHUB_REF"
           git -c advice.detachedHead=false checkout --quiet FETCH_HEAD
       - run: pipx install poetry==2.4.3
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: poetry
