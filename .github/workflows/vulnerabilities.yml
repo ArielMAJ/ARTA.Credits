@@ -16,7 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout can't read the format of this repository
+      - name: Get the code
+        run: |
+          git clone --quiet "https://github.com/$GITHUB_REPOSITORY.git" .
+          git fetch --quiet origin "$GITHUB_REF"
+          git -c advice.detachedHead=false checkout --quiet FETCH_HEAD
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
