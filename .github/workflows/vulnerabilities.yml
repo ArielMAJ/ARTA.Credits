@@ -1,0 +1,31 @@
+name: Known vulnerabilities
+
+on:
+  pull_request:
+  schedule:
+    # New ones are found in libraries that didn't change
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Libraries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # actions/checkout can't read the format of this repository
+      - name: Get the code
+        run: |
+          git clone --quiet "https://github.com/$GITHUB_REPOSITORY.git" .
+          git fetch --quiet origin "$GITHUB_REF"
+          git -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pipx install pip-audit
+      # The ones from Git aren't in the list of vulnerabilities
+      - run: grep -v "git+" requirements.txt > /tmp/requirements.txt
+      - run: pip-audit -r /tmp/requirements.txt --no-deps --disable-pip
