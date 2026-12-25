@@ -130,3 +130,15 @@ def test_the_admin_keys_are_only_hashes():
     with pytest.raises(ValueError) as error:
         read_admin_keys("my-secret")
     assert "my-secret" not in str(error.value)
+
+
+async def test_times_say_that_they_are_in_utc(root):
+    """Without it, browsers show them hours late."""
+    id = name()
+    key = (await root("POST", "/projects", id=id, by="7")).json()
+    await root("PUT", "/rules", id, starting_credits=5, changed_by="7")
+    await use(root, "root", id)
+    [row] = (await root("GET", "/owners", id)).json()
+    history = (await root("GET", f"/owners/{row['id']}/history", id)).json()
+    for time in (key["created_at"], row["last_used_at"], history[0]["created_at"]):
+        assert time.endswith("Z")
