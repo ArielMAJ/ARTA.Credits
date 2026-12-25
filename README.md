@@ -38,6 +38,8 @@ All but the last need the header `API-KEY`.
 | `POST /owners/search` | Many owners at once |
 | `POST /owners/{owner}/gifts` | Gives credits, or takes them with a negative `amount` |
 | `PUT /owners/{owner}/rules` | What is different for this owner |
+| `GET /owners?search=&days=` | The owners that used the most |
+| `GET /usage?days=` | What was used each day, and what it cost |
 | `GET /rules`, `PUT /rules` | The rules of the project |
 | `GET /health` | Answers when the service is running |
 
@@ -55,7 +57,7 @@ EdgeSimPy.Orch still uses the requests of the first version, in `src/entrypoints
 
 ## Projects and security
 
-A project only exists here when it is in the setting `PROJECTS`. No request can register one.
+A project only exists here when someone registered it. Only who takes care of all of them can register one with a request, as said below. In the settings:
 
 1. `make key` makes a random key and its hash.
 2. Add `{"id": "my-app", "keys_sha256": ["the hash"], "rules": {"starting_credits": 30}}` to `PROJECTS`, and deploy. The rules are optional, and are used until someone changes them.
@@ -68,6 +70,20 @@ To change a key, add the hash of the new one next to the old, change it in the p
 - Changes to the same owner are made one at a time, so many requests at once can't use the same credit twice or go below zero.
 - Who tries wrong keys waits after 20 in a minute.
 - `API_KEY` is the key that EdgeSimPy had when it was alone here, and `STARTING_CREDITS` its first credits. New projects don't use them.
+
+## One place for all the projects
+
+`ADMIN_KEYS_SHA256` has the hashes of the keys of who takes care of all the projects, such as ARTA.Backoffice. `make key` makes one too. With one of these keys:
+
+| Request | What it does |
+| --- | --- |
+| `GET /projects` | All of them, with their keys, how many owners they have and what they used today |
+| `POST /projects` | Registers one, without a deploy: `{"id": "my-app", "by": "7"}`. Answers its key, which can't be seen again |
+| `POST /projects/{id}/keys` | Another key, to change it without stopping the project |
+| `POST /projects/{id}/keys/{key}/revoke` | The next request with it is refused |
+| Any of the requests above, with `X-PROJECT: my-app` | The same that the project itself could do |
+
+A project that sends `X-PROJECT` is still itself. The projects in `PROJECTS` work without the database, and their keys there can only be taken away in the settings.
 
 ## Run it
 

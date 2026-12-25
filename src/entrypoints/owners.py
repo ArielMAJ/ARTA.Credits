@@ -3,11 +3,24 @@
 from fastapi import APIRouter, Query
 
 from src.schemas.credit_schema import EntryOut, GiftIn, OwnerIn, OwnerOut, Search
+from src.schemas.project_schema import OwnerRow
 from src.schemas.rules import Name, OwnerRules, OwnerRulesIn
 from src.services.rules_service import RulesService
 from src.utils.dependencies import Credits, CurrentProject, OwnerId
 
 router = APIRouter()
+
+
+@router.get("")
+async def list_owners(
+    credits: Credits,
+    search: str = Query("", max_length=80, pattern=r"^[^\x00]*$"),
+    days: int = Query(30, ge=1, le=366),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=1_000_000),
+) -> list[OwnerRow]:
+    """The ones that used the most first."""
+    return await credits.list_owners(search, days, limit, offset)
 
 
 @router.post("/search")

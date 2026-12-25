@@ -6,7 +6,12 @@ import os
 
 from sqlalchemy import URL, AsyncAdaptedQueuePool, NullPool
 
-from src.config.projects import Project, read_projects, with_the_first
+from src.config.projects import (
+    Project,
+    read_admin_keys,
+    read_projects,
+    with_the_first,
+)
 
 
 class DatabaseConfig:
@@ -83,6 +88,9 @@ class Config:
         os.getenv("API_KEY", ""),
         int(os.getenv("STARTING_CREDITS", "10")),
     )
+
+    ADMIN_KEYS_SHA256 = read_admin_keys(os.getenv("ADMIN_KEYS_SHA256", ""))
+    """Of who takes care of all the projects, such as ARTA.Backoffice"""
 
     TIME_ZONE = os.getenv("TIME_ZONE", "America/Sao_Paulo")
     """Where the day begins"""

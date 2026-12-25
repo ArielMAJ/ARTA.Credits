@@ -12,6 +12,7 @@ Any project can use it. [EdgeSimPy.WEB](https://github.com/ArielMAJ/EdgeSimPy.WE
 flowchart LR
     one["Server of a project"] -->|"its key: pay, give back, rules"| credits["ARTA.Credits<br/><i>FastAPI, this repository</i>"]
     other["Server of another project"] -->|"another key"| credits
+    backoffice["ARTA.Backoffice"] -->|"the key of who takes care of all"| credits
     credits --> database[("PostgreSQL")]
 ```
 
@@ -23,6 +24,7 @@ flowchart TD
     dependencies --> uses["entrypoints/uses<br/><i>pay, give back, cost</i>"]
     dependencies --> owners["entrypoints/owners<br/><i>what each one has, gifts</i>"]
     dependencies --> rules["entrypoints/rules<br/><i>of the project</i>"]
+    dependencies --> projects["entrypoints/projects<br/><i>register, change keys</i>"] --> projectservice["ProjectService"] --> database
     dependencies --> first["entrypoints/first_version<br/><i>EdgeSimPy.Orch, for now</i>"]
     uses --> credit["CreditService"]
     owners --> credit
@@ -68,6 +70,7 @@ What an owner has is the sum of its lines in `entries`. No line is changed, exce
 
 - The allowance and the limits of the day aren't written anywhere: they are the sum of the lines since they began. So nothing has to run at midnight.
 - `rules` and `owner_rules` have each change, with who made it. The last one is in use.
+- `projects` and `project_keys` have what was registered without the settings. Of a key there is only the hash.
 - `credits` and `settings` are from when this was only for EdgeSimPy. They were copied, and aren't used.
 
 ## 5. From a change to production

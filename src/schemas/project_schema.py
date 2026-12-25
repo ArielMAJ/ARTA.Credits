@@ -1,0 +1,65 @@
+from datetime import date, datetime
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.schemas.rules import Name
+
+ProjectId = Annotated[str, Field(pattern=r"^[a-z0-9-]{1,40}$")]
+
+
+class ByIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    by: Name
+    """Who asked for it: an id, and never a name or an email"""
+
+
+class ProjectIn(ByIn):
+    id: ProjectId
+
+
+class KeyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_by: str
+    created_at: datetime
+
+
+class NewKeyOut(KeyOut):
+    key: str
+    """Only shown once"""
+
+
+class ProjectOut(BaseModel):
+    id: str
+    in_settings: bool
+    """Registered in `PROJECTS`. The keys that it has there can't be seen or taken here"""
+    keys: list[KeyOut]
+    owners: int
+    used_today: int
+    """Credits, of everyone together"""
+
+
+class OwnerRow(BaseModel):
+    id: str
+    credits: int
+    used: int
+    """Credits, in the days that were asked"""
+    last_used_at: datetime | None
+
+
+class DayOut(BaseModel):
+    day: date
+    action: str
+    uses: int
+    credits: int
+    cost_usd: float
+
+
+class UsageOut(BaseModel):
+    days: list[DayOut]
+    """Without what was given back. Only the ones with something"""
+    without_cost: int
+    """Uses whose cost the project didn't say"""
