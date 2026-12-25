@@ -6,7 +6,7 @@ from loguru import logger
 
 from src.config.env import Config
 from src.config.loguru import logger_config
-from src.entrypoints import monitoring, router
+from src.entrypoints import monitoring, projects, router
 from src.middleware.logger_middleware import LoggerMiddleware
 from src.utils.dependencies import project_dependency
 
@@ -16,8 +16,10 @@ logger.configure(**logger_config())
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("starting up")
-    if not Config.PROJECTS:
-        logger.error("PROJECTS is missing, so nobody can use this service")
+    if not Config.PROJECTS and not Config.ADMIN_KEYS_SHA256:
+        logger.error(
+            "PROJECTS and ADMIN_KEYS_SHA256 are missing, so nobody can use this service"
+        )
     yield
     logger.info("shutting down")
 
@@ -54,5 +56,6 @@ def get_app() -> FastAPI:
         router=router,
         dependencies=[Depends(project_dependency)],
     )
+    _app.include_router(projects.router, prefix="/projects", tags=["Projects"])
 
     return _app

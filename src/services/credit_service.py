@@ -1,9 +1,18 @@
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from fastapi_async_sqlalchemy import db
-from sqlalchemy import String, bindparam, func, select, text, update
+from sqlalchemy import (
+    Date,
+    String,
+    bindparam,
+    cast,
+    func,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
@@ -18,6 +27,7 @@ from src.exceptions.http_exceptions import (
     TooBusyException,
 )
 from src.schemas.credit_schema import OwnerIn, OwnerOut
+from src.schemas.project_schema import DayOut, OwnerRow, UsageOut
 from src.schemas.rules import OwnerRules, Rules
 from src.services.rules_service import RulesService
 
@@ -183,6 +193,69 @@ class CreditService:
             )
         )
         return max(0, used or 0)
+
+    async def list_owners(
+        self, search: str, days: int, limit: int, offset: int
+    ) -> list[OwnerRow]:
+        since = _saved(datetime.now(UTC) - timedelta(days=days))
+        used = func.coalesce(
+            func.sum(EntryModel.price).filter(EntryModel.created_at >= since), 0
+        )
+        last = func.max(EntryModel.created_at).filter(EntryModel.reason == "use")
+        query = select(EntryModel.owner, func.sum(EntryModel.amount), used, last).where(
+            EntryModel.project == self.project.id
+        )
+        if search:
+            query = query.where(EntryModel.owner.icontains(search, autoescape=True))
+        rows = await db.session.execute(
+            query.group_by(EntryModel.owner)
+            .order_by(used.desc(), EntryModel.owner)
+            .limit(limit)
+            .offset(offset)
+        )
+        return [
+            OwnerRow(id=owner, credits=credits, used=max(0, used), last_used_at=last)
+            for owner, credits, used, last in rows
+        ]
+
+    async def usage(self, days: int) -> UsageOut:
+        since = _saved(datetime.now(UTC) - timedelta(days=days))
+        # Of the day where it was used, as in the limits
+        moment = func.timezone(
+            Config.TIME_ZONE, func.timezone("UTC", EntryModel.created_at)
+        )
+        day = cast(moment, Date).label("day")
+        is_use = EntryModel.reason == "use"
+        uses = func.count().filter(is_use) - func.count().filter(~is_use)
+        cost = func.coalesce(func.sum(EntryModel.cost_usd), 0)
+        mine = [
+            EntryModel.project == self.project.id,
+            EntryModel.created_at >= since,
+            EntryModel.reason.in_(["use", "refund"]),
+        ]
+        rows = await db.session.execute(
+            select(day, EntryModel.action, uses, func.sum(EntryModel.price), cost)
+            .where(*mine)
+            .group_by(day, EntryModel.action)
+            .order_by(day, EntryModel.action)
+        )
+        without = await db.session.scalar(
+            select(func.count()).where(*mine, is_use, EntryModel.cost_usd.is_(None))
+        )
+        return UsageOut(
+            days=[
+                DayOut(
+                    day=day,
+                    action=action or "",
+                    # Something of yesterday can be given back today
+                    uses=max(0, uses),
+                    credits=max(0, credits),
+                    cost_usd=cost,
+                )
+                for day, action, uses, credits, cost in rows
+            ],
+            without_cost=without or 0,
+        )
 
     async def _check_limits(self, rules: Rules, has: OwnerOut, price: int) -> None:
         limit = has.daily_limit
