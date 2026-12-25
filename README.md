@@ -4,6 +4,8 @@ Keeps the credits of each EdgeSimPy account. **One credit starts one simulation.
 
 Only [EdgeSimPy.Orch](https://github.com/ArielMAJ/EdgeSimPy.Orch) calls it, with an `API-KEY`. The whole system starts with [EdgeSimPy.WEB.Sys](https://github.com/ArielMAJ/EdgeSimPy.WEB.Sys).
 
+How the parts fit together: [docs/architecture.md](docs/architecture.md).
+
 ## How it works
 
 - Every change is a line in `credits`: what an account got when it arrived, what an admin gave or took, what a simulation used and what was given back. What an account has is the sum of its lines.
