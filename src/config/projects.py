@@ -20,7 +20,7 @@ class Project(BaseModel):
 
     id: Annotated[str, Field(pattern=r"^[a-z0-9-]{1,40}$")]
     """Separates the credits of each project. Changing it begins again from zero."""
-    keys_sha256: Annotated[list[KeyHash], Field(min_length=1, max_length=5)]
+    keys_sha256: Annotated[list[KeyHash], Field(max_length=5)] = []
     """
     Only what is needed to recognize the keys, which can't be read from here. More than
     one is for changing a key without stopping the project.
@@ -62,12 +62,25 @@ def read_projects(text: str) -> list[Project]:
         )
         # Without the original, which has what was written
         raise ValueError(f"PROJECTS is wrong. {problems}") from None
+    if any(not project.keys_sha256 for project in projects):
+        raise ValueError("PROJECTS is wrong. One has no keys_sha256")
     ids = [project.id for project in projects]
     keys = [key for project in projects for key in project.keys_sha256]
     for name, values in (("id", ids), ("key", keys)):
         if len(set(values)) != len(values):
             raise ValueError(f"PROJECTS is wrong. The same {name} is there twice")
     return projects
+
+
+def read_admin_keys(text: str) -> tuple[str, ...]:
+    """The hashes, with commas between them."""
+    hashes = tuple(part.strip() for part in text.split(",") if part.strip())
+    try:
+        TypeAdapter(tuple[KeyHash, ...]).validate_python(hashes)
+    except ValidationError:
+        # Without the original, which could be a key in the wrong place
+        raise ValueError("ADMIN_KEYS_SHA256 is wrong. Use the hashes") from None
+    return hashes
 
 
 FIRST = "edgesimpy"

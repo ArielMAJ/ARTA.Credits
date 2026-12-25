@@ -1,12 +1,20 @@
 """How the project gives and charges credits."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
+from src.schemas.project_schema import UsageOut
 from src.schemas.rules import Rules, RulesIn, RulesOut
 from src.services.rules_service import RulesService
 from src.utils.dependencies import Credits, CurrentProject
 
 router = APIRouter()
+usage = APIRouter()
+
+
+@usage.get("")
+async def get_usage(credits: Credits, days: int = Query(30, ge=1, le=366)) -> UsageOut:
+    """What was used each day, and what it cost."""
+    return await credits.usage(days)
 
 
 @router.get("")

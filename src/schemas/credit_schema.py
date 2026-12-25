@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from src.schemas.rules import HIGHEST, Action, Name, OwnerRules
+from src.schemas.rules import HIGHEST, Action, Moment, Name, OwnerRules
 
 
 def _not_zero(amount: int) -> int:
@@ -86,4 +86,4 @@ class EntryOut(BaseModel):
     """Of the allowance"""
     reason: Literal["welcome", "gift", "use", "refund"]
     action: str | None
-    created_at: datetime
+    created_at: Moment

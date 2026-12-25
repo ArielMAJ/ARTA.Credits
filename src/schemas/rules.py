@@ -1,14 +1,24 @@
 """How a project gives and charges credits."""
 
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 HIGHEST = 1_000_000
 Amount = Annotated[int, Field(ge=0, le=HIGHEST)]
 Action = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
 Name = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f]+$")]
 """Of an owner or a person: an id that doesn't change, and never a name or an email"""
+
+
+
+def _in_utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+Moment = Annotated[datetime, AfterValidator(_in_utc)]
+"""The database has them in UTC and without saying so. Who reads the answer has to know"""
 
 
 class Rules(BaseModel):
