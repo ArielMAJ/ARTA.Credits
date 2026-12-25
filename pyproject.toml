@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "edge-sim-py-credits"
-version = "0.2.2"
+version = "0.2.3"
 description = "Credits of each EdgeSimPy account."
 authors = ["ArielMAJ <ariel.maj@hotmail.com>"]
 readme = "README.md"
