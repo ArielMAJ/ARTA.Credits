@@ -1,9 +1,9 @@
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.schemas.rules import Name
+from src.schemas.rules import Moment, Name
 
 ProjectId = Annotated[str, Field(pattern=r"^[a-z0-9-]{1,40}$")]
 
@@ -24,7 +24,7 @@ class KeyOut(BaseModel):
 
     id: int
     created_by: str
-    created_at: datetime
+    created_at: Moment
 
 
 class NewKeyOut(KeyOut):
@@ -47,7 +47,7 @@ class OwnerRow(BaseModel):
     credits: int
     used: int
     """Credits, in the days that were asked"""
-    last_used_at: datetime | None
+    last_used_at: Moment | None
 
 
 class DayOut(BaseModel):
