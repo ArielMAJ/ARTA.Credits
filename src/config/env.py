@@ -6,6 +6,8 @@ import os
 
 from sqlalchemy import URL, AsyncAdaptedQueuePool, NullPool
 
+from src.config.projects import Project, read_projects, with_the_first
+
 
 class DatabaseConfig:
     """Database configuration."""
@@ -76,10 +78,14 @@ class Config:
 
     DATABASE: DatabaseConfig = DatabaseConfig()
 
-    API_KEY: str = os.getenv("API_KEY")
+    PROJECTS: list[Project] = with_the_first(
+        read_projects(os.getenv("PROJECTS", "")),
+        os.getenv("API_KEY", ""),
+        int(os.getenv("STARTING_CREDITS", "10")),
+    )
 
-    STARTING_CREDITS = int(os.getenv("STARTING_CREDITS", "10"))
-    """What a new account begins with, until an admin changes it."""
+    TIME_ZONE = os.getenv("TIME_ZONE", "America/Sao_Paulo")
+    """Where the day begins"""
 
 
 class TestConfig(Config):

@@ -1,1 +1,1 @@
-from src.database.models import credit_model, settings_model  # noqa: F401
+from src.database.models import credit_model  # noqa: F401

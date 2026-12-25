@@ -5,6 +5,8 @@ from httpx import ASGITransport, AsyncClient
 
 from src.app import get_app
 from src.config.env import Config
+from src.config.projects import Project, hash_key
+from src.schemas.rules import Rules
 
 
 @pytest.fixture(scope="session")
@@ -19,12 +21,18 @@ async def app():
     return get_app()
 
 
+def project(id: str, **rules) -> Project:
+    """Its key is its id."""
+    return Project(id=id, keys_sha256=[hash_key(id)], rules=Rules(**rules))
+
+
 @pytest.fixture
 async def client(app, monkeypatch):
-    monkeypatch.setattr(Config, "API_KEY", "test-key")
+    first = project("edgesimpy", starting_credits=5)
+    monkeypatch.setattr(Config, "PROJECTS", [first])
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",
-        headers={"API-KEY": "test-key"},
+        headers={"API-KEY": "edgesimpy"},
     ) as client:
         yield client

@@ -26,3 +26,9 @@ jobs:
     uses: ArielMAJ/EdgeSimPy.WEB.Sys/.github/workflows/codeql.yml@dev
     with:
       languages: '["python", "actions"]'
+      # It takes the keys of the projects for passwords, which need a slow hash. They are random, with 256 bits,
+      # so nobody can guess them from a fast one. There are no passwords here: they are in ARTA.SSO
+      config: |
+        query-filters:
+          - exclude:
+              id: py/weak-sensitive-data-hashing
