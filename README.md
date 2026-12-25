@@ -1,28 +1,73 @@
-# EdgeSimPy.Credits
+# ARTA.Credits
 
-Keeps the credits of each EdgeSimPy account. **One credit starts one simulation.**
+Keeps the credits and the limits of use of any ARTA project, and remembers where each credit came from and went to.
 
-Only [EdgeSimPy.Orch](https://github.com/ArielMAJ/EdgeSimPy.Orch) calls it, with an `API-KEY`. The whole system starts with [EdgeSimPy.WEB.Sys](https://github.com/ArielMAJ/EdgeSimPy.WEB.Sys).
+Only the servers of a project call it, each project with its own key. What an action is, who is an admin, and what people read when something is refused stay in the project.
 
 How the parts fit together: [docs/architecture.md](docs/architecture.md).
 
-## How it works
+## What can be chosen
 
-- Every change is a line in `credits`: what an account got when it arrived, what an admin gave or took, what a simulation used and what was given back. What an account has is the sum of its lines.
-- Changes to the same account are made one at a time, so many requests at once can't use the same credit twice or go below zero.
-- A simulation is paid before it starts. If it can't start, Orch gives the credit back. Both can be repeated without counting twice.
-- Admins don't use credits.
+For the whole project, with `PUT /rules`:
 
-| Endpoint | Who | What |
+| Rule | What it does |
+| --- | --- |
+| `starting_credits` | To try it. Once for each person, also when the person has many owners |
+| `allowance`, `allowance_period` | What everyone can use for free each `day` or `month`. It comes back by itself, doesn't add up, and is used before the credits |
+| `owner_daily_limit` | The most that one owner uses in a day, whatever it has |
+| `project_daily_limit` | The same for everyone together, to protect what the project pays |
+| `prices` | How many credits each action costs, as `{"photo": 2}`. One when it isn't there |
+
+For one owner, with `PUT /owners/{owner}/rules`: another `allowance`, another `daily_limit`, or `unlimited`, which is only counted. This is how a plan works.
+
+Changes apply to the next request, without a new deploy. The day begins at midnight in `TIME_ZONE`.
+
+An **owner** is who has the credits, such as an account or a company, and a **person** is who gets the first ones. Both are ids that don't change, and never names or emails.
+
+## Requests
+
+All but the last need the header `API-KEY`.
+
+| Request | What it does |
+| --- | --- |
+| `POST /uses/{reference}` | Pays, before doing it: `{"owner": {"id": "7", "person": "3"}, "action": "photo"}`. Answers what is left |
+| `POST /uses/{reference}/refund` | Gives it back when it didn't work: `{"owner": "7"}`. Repeating it does nothing |
+| `PUT /uses/{reference}/cost` | What the project really paid: `{"cost_usd": 0.0012}`. Only to choose good prices |
+| `GET /owners/{owner}?person=` | What it has, its limits, and when they begin again |
+| `GET /owners/{owner}/history` | Where the credits came from and went to |
+| `POST /owners/search` | Many owners at once |
+| `POST /owners/{owner}/gifts` | Gives credits, or takes them with a negative `amount` |
+| `PUT /owners/{owner}/rules` | What is different for this owner |
+| `GET /rules`, `PUT /rules` | The rules of the project |
+| `GET /health` | Answers when the service is running |
+
+The project chooses the `reference`, different for each use, so that nothing is charged twice. A refusal has a code in `detail.code`:
+
+| Status | Code | |
 | --- | --- | --- |
-| `GET /me`, `GET /me/history` | Account | What it has, and where it came from and went to |
-| `POST /runs/{uuid}/charge` | Account | Pays for a simulation. 402 without credits, 409 if already paid |
-| `POST /runs/{uuid}/refund` | Account | Gives it back |
-| `POST /accounts/{id}/gifts` | Admin | Gives credits, or takes them with a negative amount |
-| `GET /accounts/{id}/history`, `POST /balances` | Admin | The credits of others |
-| `GET /settings`, `PUT /settings` | Admin | What new accounts begin with |
+| 402 | `NO_CREDITS` | `resets_at` says when the allowance comes back, if it is enough |
+| 429 | `OWNER_DAILY_LIMIT`, `PROJECT_DAILY_LIMIT` | `resets_at` says when the day ends |
+| 409 | `ALREADY_CHARGED` | This reference was already paid |
 
-The account comes in `X-OWNER-ID`, and `X-OWNER-UNLIMITED: true` says it is an admin.
+When there is no answer to a charge, ask for the refund: it may have been charged.
+
+EdgeSimPy.Orch still uses the requests of the first version, in `src/entrypoints/first_version.py`. They go away after it changes.
+
+## Projects and security
+
+A project only exists here when it is in the setting `PROJECTS`. No request can register one.
+
+1. `make key` makes a random key and its hash.
+2. Add `{"id": "my-app", "keys_sha256": ["the hash"], "rules": {"starting_credits": 30}}` to `PROJECTS`, and deploy. The rules are optional, and are used until someone changes them.
+3. Give the key to the server of the project, and to nobody else. It **can't go to a browser or a phone**, as who has it can give credits.
+
+To change a key, add the hash of the new one next to the old, change it in the project, and remove the old hash.
+
+- The key says which project it is, and there is no other way to say it. So a project can't see or change the credits of another.
+- Only the hashes are here. Who reads the settings can't use them as keys.
+- Changes to the same owner are made one at a time, so many requests at once can't use the same credit twice or go below zero.
+- Who tries wrong keys waits after 20 in a minute.
+- `API_KEY` is the key that EdgeSimPy had when it was alone here, and `STARTING_CREDITS` its first credits. New projects don't use them.
 
 ## Run it
 
@@ -35,6 +80,4 @@ make run
 make test
 ```
 
-`STARTING_CREDITS` is what new accounts begin with until an admin changes it in the app.
-
-On Vercel, each new version updates the database by itself before its first request.
+On Vercel, each new version updates the database by itself before its first request. Use `DATABASE_ENABLE_CONNECTION_POOLING=false`, and turn on Vercel Authentication for all deployments: the projects send a Protection Bypass for Automation secret in `x-vercel-protection-bypass`.

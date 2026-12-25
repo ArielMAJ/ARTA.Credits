@@ -1,5 +1,5 @@
 """
-A second line of defense, behind the limits of the BFF. Each instance counts on its own,
+A second line of defense, behind the limits of the projects. Each instance counts on its own,
 in memory, so this stops floods and loops. What has to be exact is counted in the
 database.
 """
@@ -7,7 +7,7 @@ database.
 import os
 import time
 
-from fastapi import Header, HTTPException, Request, status
+from fastapi import HTTPException, Request, status
 
 MAX_KEYS = 10_000
 
@@ -52,20 +52,5 @@ def address_of(request: Request) -> str:
 
 WRONG_KEYS = RateLimit(20)
 """From one address"""
-ACCOUNT = RateLimit(1200)
-"""Well above what the BFF lets one account do"""
-SHARED = RateLimit(3000)
-"""Requests for nobody in particular, such as whether there is room for new accounts"""
-
-
-def account_limit_dependency(
-    request: Request, owner_id: str | None = Header(None, alias="X-OWNER-ID")
-) -> None:
-    """Goes after the one that checks the API-KEY, as anyone can send this header."""
-    # A refused refund would keep the credit of a run that never started
-    if request.url.path.endswith("/refund"):
-        return
-    if owner_id and owner_id != "0":
-        ACCOUNT.consume(owner_id)
-    else:
-        SHARED.consume("")
+PROJECT = RateLimit(6000)
+"""Well above what the projects let people do"""

@@ -21,6 +21,10 @@ install: ## Install Python package dependencies.
 test: ## Run automated tests.
 	ENVIRONMENT=test poetry run pytest --cov
 
+.PHONY: key
+key: ## Make a key for a project, and the hash that goes in PROJECTS.
+	@poetry run python -m src.config.projects
+
 .PHONY: up
 up: ## Start all containers.
 	$(COMPOSE) -f ./docker-compose.yml up -d --force-recreate

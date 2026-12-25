@@ -1,10 +1,11 @@
 from fastapi.routing import APIRouter
 
-from src.entrypoints import account, admin, run
+from src.entrypoints import first_version, owners, rules, uses
 
 router = APIRouter()
-router.include_router(account.router, prefix="/me", tags=["Account"])
-router.include_router(run.router, prefix="/runs", tags=["Runs"])
-router.include_router(admin.router, tags=["Admin"])
+router.include_router(uses.router, prefix="/uses", tags=["Uses"])
+router.include_router(owners.router, prefix="/owners", tags=["Owners"])
+router.include_router(rules.router, prefix="/rules", tags=["Rules"])
+router.include_router(first_version.router, tags=["First version"])
 
 __all__ = ["router"]

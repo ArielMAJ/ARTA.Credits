@@ -1,7 +1,7 @@
 [tool.poetry]
-name = "edge-sim-py-credits"
-version = "0.2.5"
-description = "Credits of each EdgeSimPy account."
+name = "arta-credits"
+version = "1.0.0"
+description = "Credits and limits of use, for any project."
 authors = ["ArielMAJ <ariel.maj@hotmail.com>"]
 readme = "README.md"
 license = "MIT"

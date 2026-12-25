@@ -3,13 +3,15 @@
 From the outside to the inside, in the levels of the [C4 model](https://c4model.com). A change that makes one of these
 diagrams wrong also changes the diagram, in the same pull request.
 
-This is one part of EdgeSimPy.WEB. The whole system is in [EdgeSimPy.WEB.Sys](https://github.com/ArielMAJ/EdgeSimPy.WEB.Sys/blob/main/docs/architecture.md).
+Any project can use it. [EdgeSimPy.WEB](https://github.com/ArielMAJ/EdgeSimPy.WEB.Sys/blob/main/docs/architecture.md) and
+[ARTA Gestão de Serviços](https://github.com/ArielMAJ/ARTA.Gestao.Sys) are two of them.
 
 ## 1. Context
 
 ```mermaid
 flowchart LR
-    orch["Orch"] -->|"charge, give back, balance, gifts"| credits["Credits<br/><i>FastAPI, this repository</i>"]
+    one["Server of a project"] -->|"its key: pay, give back, rules"| credits["ARTA.Credits<br/><i>FastAPI, this repository</i>"]
+    other["Server of another project"] -->|"another key"| credits
     credits --> database[("PostgreSQL")]
 ```
 
@@ -17,51 +19,56 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    request(["Request of Orch"]) --> dependencies["dependencies, rate_limits<br/><i>key, account, requests per minute</i>"]
-    dependencies --> run["entrypoints/run<br/><i>charge, refund</i>"]
-    dependencies --> account["entrypoints/account<br/><i>balance, history</i>"]
-    dependencies --> admin["entrypoints/admin<br/><i>gifts, settings</i>"]
-    run --> service["CreditService"]
-    account --> service
-    admin --> service
-    admin --> settings["SettingsService<br/><i>how many a new account gets</i>"]
-    service --> settings
-    service --> database[("PostgreSQL")]
-    settings --> database
+    request(["Request of a project"]) --> dependencies["dependencies, projects<br/><i>which project the key is of</i>"]
+    dependencies --> uses["entrypoints/uses<br/><i>pay, give back, cost</i>"]
+    dependencies --> owners["entrypoints/owners<br/><i>what each one has, gifts</i>"]
+    dependencies --> rules["entrypoints/rules<br/><i>of the project</i>"]
+    dependencies --> first["entrypoints/first_version<br/><i>EdgeSimPy.Orch, for now</i>"]
+    uses --> credit["CreditService"]
+    owners --> credit
+    first --> credit
+    owners --> service["RulesService"]
+    rules --> service
+    credit --> service
+    credit --> database[("PostgreSQL")]
+    service --> database
 ```
 
-## 3. How a run is charged
+## 3. How something is charged
 
 ```mermaid
 sequenceDiagram
-    participant Orch
+    participant Project
     participant Credits
     participant Database as PostgreSQL
-    Orch->>Credits: charge this run
-    Credits->>Database: lock of this account
-    Note over Credits,Database: Other changes of the same account wait
-    Credits->>Database: was it charged? Is there enough?
-    alt yes, there is enough
-        Credits->>Database: a line with -1
-        Credits-->>Orch: done
+    Project->>Credits: pay for this action
+    Credits->>Database: lock of this owner
+    Note over Credits,Database: Other changes of the same owner wait
+    Credits->>Database: was it paid? The rules, and what the owner has
+    alt a limit of the day was reached, or there isn't enough
+        Credits-->>Project: refused, why, and until when
     else
-        Credits-->>Orch: refused, and why
+        Credits->>Database: a line, first with the allowance and then with credits
+        Credits-->>Project: what is left
+        Project->>Project: does it
     end
-    Note over Orch,Credits: If the run can't start, Orch asks to give it back,<br/>and repeating that does nothing
+    Note over Project,Credits: If it doesn't work, the project asks to give it back,<br/>and repeating that does nothing
 ```
 
 ## 4. Data
 
-What an account has is the sum of its lines in `credits`. No line is changed.
+What an owner has is the sum of its lines in `entries`. No line is changed, except to write what a use cost.
 
-| Reason | Amount | When |
+| Reason | Credits | When |
 | --- | --- | --- |
-| `welcome` | + | The first time that the account appears |
+| `welcome` | + | The first time that the owner appears. Zero if the person already had them |
 | `gift` | + or - | An admin gave or took them |
-| `run` | - | A simulation is going to start |
-| `refund` | + | It couldn't start |
+| `use` | - | Something is going to be done. `allowance` has the part that was free |
+| `refund` | + | It didn't work |
 
-`settings` has each change of how many credits a new account gets.
+- The allowance and the limits of the day aren't written anywhere: they are the sum of the lines since they began. So nothing has to run at midnight.
+- `rules` and `owner_rules` have each change, with who made it. The last one is in use.
+- `credits` and `settings` are from when this was only for EdgeSimPy. They were copied, and aren't used.
 
 ## 5. From a change to production
 

@@ -1,168 +1,300 @@
 """Credits must be right even when all the requests arrive at the same time."""
 
 import asyncio
-import random
 from collections import Counter
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import NullPool, delete
+from sqlalchemy import NullPool, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.config.env import Config
-from src.database.models.settings_model import SettingsModel
+from tests.conftest import project
 
 pytestmark = pytest.mark.anyio
 
 AT_ONCE = 200
 
 
-@pytest.fixture(autouse=True)
-async def settings(monkeypatch):
-    """The tests share the database, and a change is for everyone."""
-    monkeypatch.setattr(Config, "STARTING_CREDITS", 5)
+class Shop:
+    """A project of its own for each test, so that they don't meet in the database."""
+
+    def __init__(self, client, monkeypatch, **rules):
+        self.id = f"shop-{uuid4().hex[:12]}"
+        self.client = client
+        projects = [*Config.PROJECTS, project(self.id, **rules)]
+        monkeypatch.setattr(Config, "PROJECTS", projects)
+
+    async def ask(self, method, path, **json):
+        headers = {"API-KEY": self.id}
+        body = {"json": json} if json else {}
+        return await self.client.request(method, path, headers=headers, **body)
+
+    async def has(self, owner="ana", person=None):
+        query = f"?person={person}" if person else ""
+        return (await self.ask("GET", f"/owners/{owner}{query}")).json()
+
+    async def use(self, owner="ana", action="photo", reference=None):
+        path = f"/uses/{reference or uuid4()}"
+        return await self.ask("POST", path, owner={"id": owner}, action=action)
+
+    async def refund(self, reference, owner="ana"):
+        return await self.ask("POST", f"/uses/{reference}/refund", owner=owner)
+
+    async def give(self, amount, owner="ana"):
+        path = f"/owners/{owner}/gifts"
+        return await self.ask("POST", path, amount=amount, given_by="admin")
+
+    async def history(self, owner="ana"):
+        lines = (await self.ask("GET", f"/owners/{owner}/history")).json()
+        return [
+            (line["reason"], line["amount"], line["allowance"])
+            for line in reversed(lines)
+        ]
+
+
+@pytest.fixture
+def shop(client, monkeypatch):
+    return lambda **rules: Shop(client, monkeypatch, **rules)
+
+
+async def move_to_the_past(shop, days):
     engine = create_async_engine(Config.DATABASE.DB_URL, poolclass=NullPool)
-
-    async def forget():
-        async with engine.begin() as connection:
-            await connection.execute(delete(SettingsModel))
-
-    await forget()
-    yield
-    await forget()
-
-
-def new_owner():
-    return {"X-OWNER-ID": str(random.randint(10**6, 10**12))}
+    async with engine.begin() as connection:
+        await connection.execute(
+            text(
+                "UPDATE entries SET created_at = created_at - make_interval(days => :n)"
+                " WHERE project = :project"
+            ),
+            {"n": days, "project": shop.id},
+        )
+    await engine.dispose()
 
 
-@pytest.fixture
-def owner():
-    return new_owner()
-
-
-@pytest.fixture
-def admin():
-    return {**new_owner(), "X-OWNER-UNLIMITED": "true"}
-
-
-async def credits(client, owner):
-    return (await client.get("/me", headers=owner)).json()["credits"]
-
-
-async def history(client, owner):
-    lines = (await client.get("/me/history?limit=100", headers=owner)).json()
-    return [(line["reason"], line["amount"]) for line in reversed(lines)]
-
-
-async def give(client, admin, owner, amount):
-    path = f"/accounts/{owner['X-OWNER-ID']}/gifts"
-    return await client.post(path, json={"amount": amount}, headers=admin)
-
-
-async def test_nothing_without_the_key(client, owner):
-    response = await client.get("/me", headers={**owner, "API-KEY": "wrong"})
-    assert response.status_code == 401
-
-
-async def test_only_one_welcome(client, owner):
-    answers = await asyncio.gather(*(credits(client, owner) for _ in range(AT_ONCE)))
-    assert set(answers) == {5}
-    assert await history(client, owner) == [("welcome", 5)]
-
-
-async def test_flood_of_runs(client, owner):
-    responses = await asyncio.gather(
-        *(client.post(f"/runs/{uuid4()}/charge", headers=owner) for _ in range(AT_ONCE))
+def codes(responses):
+    return Counter(
+        response.json()["detail"]["code"] if response.is_error else "OK"
+        for response in responses
     )
-    codes = Counter(response.status_code for response in responses)
-    assert codes == {204: 5, 402: AT_ONCE - 5}
-    assert await credits(client, owner) == 0
 
 
-async def test_a_run_is_paid_once(client, owner):
-    path = f"/runs/{uuid4()}/charge"
-    responses = await asyncio.gather(
-        *(client.post(path, headers=owner) for _ in range(AT_ONCE))
+async def test_nothing_without_a_key(client):
+    for headers in ({"API-KEY": ""}, {"API-KEY": "wrong"}):
+        response = await client.get("/owners/7", headers=headers)
+        assert response.status_code == 401
+
+
+async def test_each_project_only_has_its_own(shop):
+    one, other = shop(starting_credits=3), shop(starting_credits=8)
+    assert (await one.use(reference="same")).json()["credits"] == 2
+    # The same owner and the same reference are others there
+    assert (await other.use(reference="same")).json()["credits"] == 7
+    await other.refund("same")
+    assert (await one.has())["credits"] == 2
+    await one.give(100)
+    await one.ask("PUT", "/rules", starting_credits=50, changed_by="ana")
+    await one.ask("PUT", "/owners/ana/rules", unlimited=True, changed_by="ana")
+    has = await other.has()
+    assert (has["credits"], has["unlimited"]) == (8, False)
+    assert (await other.has("bia"))["credits"] == 8
+    assert (await one.has("bia"))["credits"] == 50
+
+
+async def test_first_credits_are_once_for_each_person(shop):
+    one = shop(starting_credits=5)
+    answers = await asyncio.gather(
+        *(one.has(f"company-{n}", person="ana") for n in range(50))
     )
-    codes = Counter(response.status_code for response in responses)
-    assert codes == {204: 1, 409: AT_ONCE - 1}
-    assert await credits(client, owner) == 4
+    assert sorted(answer["credits"] for answer in answers) == [0] * 49 + [5]
+    assert (await one.has("other", person="bia"))["credits"] == 5
 
 
-async def test_a_run_is_refunded_once(client, owner):
-    run = uuid4()
-    await client.post(f"/runs/{run}/charge", headers=owner)
+async def test_only_one_welcome(shop):
+    one = shop(starting_credits=5)
+    answers = await asyncio.gather(*(one.has() for _ in range(AT_ONCE)))
+    assert {answer["credits"] for answer in answers} == {5}
+    assert await one.history() == [("welcome", 5, 0)]
+
+
+async def test_each_action_has_its_price(shop):
+    one = shop(starting_credits=10, prices={"photo": 3, "help": 0})
+    assert (await one.use(action="photo")).json()["credits"] == 7
+    assert (await one.use(action="help")).json()["credits"] == 7
+    # One, when nobody chose a price
+    assert (await one.use(action="audio")).json()["credits"] == 6
+
+
+async def test_flood_of_uses(shop):
+    one = shop(starting_credits=5, allowance=4, prices={"photo": 2})
+    responses = await asyncio.gather(*(one.use() for _ in range(AT_ONCE)))
+    # 4 of the allowance, and 4 of the 5 credits
+    assert codes(responses) == {"OK": 4, "NO_CREDITS": AT_ONCE - 4}
+    has = await one.has()
+    assert (has["credits"], has["allowance_left"], has["used_today"]) == (1, 0, 8)
+
+
+async def test_paid_with_both(shop):
+    one = shop(starting_credits=5, allowance=2, prices={"photo": 3})
+    await one.use(reference="a")
+    assert await one.history() == [("welcome", 5, 0), ("use", -1, 2)]
+    await one.refund("a")
+    has = await one.has()
+    assert (has["credits"], has["allowance_left"], has["used_today"]) == (5, 2, 0)
+
+
+async def test_a_use_is_paid_and_given_back_once(shop):
+    one = shop(starting_credits=5)
+    responses = await asyncio.gather(*(one.use(reference="a") for _ in range(AT_ONCE)))
+    assert codes(responses) == {"OK": 1, "ALREADY_CHARGED": AT_ONCE - 1}
     # Someone else can't get it
-    other = new_owner()
-    await client.post(f"/runs/{run}/refund", headers=other)
-    assert await credits(client, other) == 5
-    responses = await asyncio.gather(
-        *(client.post(f"/runs/{run}/refund", headers=owner) for _ in range(AT_ONCE))
-    )
-    assert {response.status_code for response in responses} == {204}
-    assert await credits(client, owner) == 5
+    await one.refund("a", owner="bia")
+    assert (await one.has("bia"))["credits"] == 5
+    await asyncio.gather(*(one.refund("a") for _ in range(AT_ONCE)))
+    assert (await one.has())["credits"] == 5
     # It can then be tried again
-    assert (await client.post(f"/runs/{run}/charge", headers=owner)).status_code == 204
-    assert await history(client, owner) == [
-        ("welcome", 5),
-        ("run", -1),
-        ("refund", 1),
-        ("run", -1),
+    assert (await one.use(reference="a")).is_success
+    assert (await one.has())["credits"] == 4
+
+
+@pytest.mark.parametrize("period, days", [("day", 1), ("month", 31)])
+async def test_the_allowance_comes_back(shop, period, days):
+    one = shop(allowance=2, allowance_period=period)
+    assert codes([await one.use() for _ in range(3)]) == {"OK": 2, "NO_CREDITS": 1}
+    refused = (await one.use()).json()["detail"]
+    assert refused["resets_at"] == (await one.has())["allowance_resets_at"].replace(
+        "Z", "+00:00"
+    )
+    await move_to_the_past(one, days)
+    assert (await one.has())["allowance_left"] == 2
+    # It doesn't add up
+    await move_to_the_past(one, days)
+    assert (await one.has())["allowance_left"] == 2
+
+
+async def test_what_is_of_yesterday_does_not_give_more_today(shop):
+    one = shop(allowance=2, owner_daily_limit=2)
+    await one.use(reference="a")
+    await move_to_the_past(one, 1)
+    await one.refund("a")
+    has = await one.has()
+    assert (has["allowance_left"], has["used_today"]) == (2, 0)
+
+
+async def test_limit_of_the_day(shop):
+    one = shop(starting_credits=100, owner_daily_limit=5)
+    responses = await asyncio.gather(*(one.use() for _ in range(50)))
+    assert codes(responses) == {"OK": 5, "OWNER_DAILY_LIMIT": 45}
+    assert {response.status_code for response in responses} == {200, 429}
+    assert (await one.use("bia")).is_success
+    await move_to_the_past(one, 1)
+    assert (await one.use()).is_success
+
+
+async def test_limit_of_the_whole_project(shop):
+    one = shop(starting_credits=10, project_daily_limit=20)
+    responses = await asyncio.gather(
+        *(one.use(f"owner-{n % 40}") for n in range(AT_ONCE))
+    )
+    assert codes(responses) == {"OK": 20, "PROJECT_DAILY_LIMIT": AT_ONCE - 20}
+    assert (await one.ask("GET", "/rules")).json()["used_today"] == 20
+
+
+async def test_rules_of_one_owner(shop):
+    one = shop(allowance=1, owner_daily_limit=1)
+    path = "/owners/ana/rules"
+    await one.ask("PUT", path, allowance=10, daily_limit=3, changed_by="admin")
+    assert codes([await one.use() for _ in range(4)]) == {
+        "OK": 3,
+        "OWNER_DAILY_LIMIT": 1,
+    }
+    assert codes([await one.use("bia") for _ in range(2)]) == {
+        "OK": 1,
+        "OWNER_DAILY_LIMIT": 1,
+    }
+    await one.ask("PUT", path, unlimited=True, changed_by="admin")
+    assert codes([await one.use() for _ in range(5)]) == {"OK": 5}
+    has = await one.has()
+    # Counted, and not charged
+    assert (has["credits"], has["used_today"]) == (0, 8)
+    # Back to the ones of everyone
+    await one.ask("PUT", path, changed_by="admin")
+    assert (await one.has())["own_rules"] == {
+        "allowance": None,
+        "daily_limit": None,
+        "unlimited": False,
+    }
+
+
+async def test_rules_change_for_everyone(shop):
+    one = shop(starting_credits=5)
+    new = {"starting_credits": 9, "allowance": 3, "prices": {"photo": 2}}
+    changed = (await one.ask("PUT", "/rules", **new, changed_by="admin")).json()
+    assert changed["starting_credits"] == 9
+    assert changed["defaults"]["starting_credits"] == 5
+    has = (await one.use()).json()
+    assert (has["credits"], has["allowance_left"]) == (9, 1)
+
+
+async def test_give_and_take(shop):
+    one = shop(starting_credits=5)
+    await one.has()
+    assert (await one.give(20)).status_code == 204
+    assert (await one.give(-25)).status_code == 204
+    assert (await one.give(-1)).status_code == 409
+    for wrong in (0, 10**7, 1.5):
+        assert (await one.give(wrong)).status_code == 422
+    # Before it has arrived, it doesn't lose the first ones
+    await one.give(2, owner="bia")
+    assert (await one.has("bia"))["credits"] == 7
+
+
+async def test_taking_at_once_never_goes_below_zero(shop):
+    one = shop(starting_credits=5)
+    await one.has()
+    responses = await asyncio.gather(*(one.give(-1) for _ in range(AT_ONCE)))
+    assert Counter(response.status_code for response in responses) == {
+        204: 5,
+        409: AT_ONCE - 5,
+    }
+
+
+async def test_many_owners_in_one_request(shop):
+    one = shop(starting_credits=5)
+    await one.use("bia")
+    owners = [{"id": id, "person": "ana"} for id in ("a", "b")] + [{"id": "bia"}]
+    found = (await one.ask("POST", "/owners/search", owners=owners)).json()
+    assert [(owner["id"], owner["credits"]) for owner in found] == [
+        ("a", 5),
+        ("b", 0),
+        ("bia", 4),
     ]
 
 
-async def test_refund_of_a_run_that_was_never_paid(client, owner):
-    await client.post(f"/runs/{uuid4()}/refund", headers=owner)
-    assert await credits(client, owner) == 5
-
-
-async def test_admins_give_and_take(client, owner, admin):
-    assert (await give(client, admin, owner, 20)).json() == {"credits": 25}
-    assert (await give(client, admin, owner, -25)).json() == {"credits": 0}
-    assert (await give(client, admin, owner, -1)).status_code == 409
-    for wrong in (0, 10**7, 1.5):
-        assert (await give(client, admin, owner, wrong)).status_code == 422
-    path = f"/accounts/{owner['X-OWNER-ID']}/history"
-    lines = (await client.get(path, headers=admin)).json()
-    assert [line["amount"] for line in lines] == [-25, 20, 5]
-
-
-async def test_taking_at_once_never_goes_below_zero(client, owner, admin):
-    responses = await asyncio.gather(
-        *(give(client, admin, owner, -1) for _ in range(AT_ONCE))
-    )
-    codes = Counter(response.status_code for response in responses)
-    assert codes == {200: 5, 409: AT_ONCE - 5}
-
-
-async def test_only_admins(client, owner):
-    assert (await give(client, owner, owner, 5)).status_code == 403
-    path = f"/accounts/{owner['X-OWNER-ID']}/history"
-    assert (await client.get(path, headers=owner)).status_code == 403
-    for response in (
-        await client.get("/settings", headers=owner),
-        await client.put("/settings", json={"starting_credits": 9}, headers=owner),
-        await client.post("/balances", json={"owner_ids": [1]}, headers=owner),
-    ):
-        assert response.status_code == 403
-    assert await credits(client, owner) == 5
-
-
-async def test_admins_do_not_use_credits(client, admin):
-    assert await credits(client, admin) is None
-    response = await client.post(f"/runs/{uuid4()}/charge", headers=admin)
+async def test_cost_changes_no_credits(shop):
+    one = shop(starting_credits=5)
+    await one.use(reference="a")
+    response = await one.ask("PUT", "/uses/a/cost", cost_usd=0.0123)
     assert response.status_code == 204
-    assert await history(client, admin) == []
+    assert (await one.has())["credits"] == 4
 
 
-async def test_new_settings_are_for_new_accounts(client, owner, admin):
-    assert await credits(client, owner) == 5
-    changed = await client.put("/settings", json={"starting_credits": 0}, headers=admin)
-    assert changed.json() == {"starting_credits": 0, "default_starting_credits": 5}
-    new = new_owner()
-    ids = [int(owner["X-OWNER-ID"]), int(new["X-OWNER-ID"])]
-    found = await client.post("/balances", json={"owner_ids": ids}, headers=admin)
-    assert found.json()["balances"] == {str(ids[0]): 5, str(ids[1]): 0}
-    response = await client.post(f"/runs/{uuid4()}/charge", headers=new)
-    assert response.status_code == 402
+async def test_impossible_values(shop):
+    one = shop()
+    for path, body in (
+        ("/uses/a", {"owner": {"id": "a\x00"}, "action": "photo"}),
+        ("/uses/a", {"owner": {"id": ""}, "action": "photo"}),
+        ("/uses/a", {"owner": {"id": "a" * 81}, "action": "photo"}),
+        ("/uses/a", {"owner": {"id": "a"}, "action": "Photo; DROP"}),
+        (f"/uses/{'a' * 81}", {"owner": {"id": "a"}, "action": "photo"}),
+        ("/uses/%00", {"owner": {"id": "a"}, "action": "photo"}),
+    ):
+        assert (await one.ask("POST", path, **body)).status_code == 422
+    for rules in (
+        {"allowance": -1},
+        {"allowance_period": "year"},
+        {"prices": {"photo": -1}},
+        {"starting_credits": 10**9},
+        {"something": 1},
+    ):
+        response = await one.ask("PUT", "/rules", **rules, changed_by="ana")
+        assert response.status_code == 422

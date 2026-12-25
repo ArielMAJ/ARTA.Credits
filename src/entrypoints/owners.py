@@ -1,0 +1,50 @@
+"""Who has credits. What each person can see or change here is up to the project."""
+
+from fastapi import APIRouter, Query
+
+from src.schemas.credit_schema import EntryOut, GiftIn, OwnerIn, OwnerOut, Search
+from src.schemas.rules import Name, OwnerRules, OwnerRulesIn
+from src.services.rules_service import RulesService
+from src.utils.dependencies import Credits, CurrentProject, OwnerId
+
+router = APIRouter()
+
+
+@router.post("/search")
+async def find(credits: Credits, query: Search) -> list[OwnerOut]:
+    """What many owners have. It is a POST as the list can be long."""
+    return await credits.owners(query.owners)
+
+
+@router.get("/{owner}")
+async def get_owner(
+    credits: Credits, owner: OwnerId, person: Name | None = Query(None)
+) -> OwnerOut:
+    """What it can use. The first time, it gets its first credits."""
+    return await credits.owner(OwnerIn(id=owner, person=person))
+
+
+@router.get("/{owner}/history")
+async def get_history(
+    credits: Credits,
+    owner: OwnerId,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=1_000_000),
+) -> list[EntryOut]:
+    """Where the credits came from and went to, the newest first."""
+    return await credits.history(owner, limit, offset)  # type: ignore[return-value]
+
+
+@router.post("/{owner}/gifts", status_code=204)
+async def give(credits: Credits, owner: OwnerId, gift: GiftIn) -> None:
+    """Gives credits or, with a negative amount, takes them back."""
+    await credits.give(owner, gift.amount, gift.given_by)
+
+
+@router.put("/{owner}/rules", status_code=204)
+async def change_rules(
+    project: CurrentProject, owner: OwnerId, new: OwnerRulesIn
+) -> None:
+    """What is different for this owner. Replaces all that was there."""
+    rules = OwnerRules(**new.model_dump(exclude={"changed_by"}))
+    await RulesService.change_owner(project, owner, rules, new.changed_by)
