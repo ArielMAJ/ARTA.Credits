@@ -1,9 +1,10 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-HIGHEST = 1_000_000
+from src.schemas.rules import HIGHEST, Action, Name, OwnerRules
 
 
 def _not_zero(amount: int) -> int:
@@ -12,38 +13,77 @@ def _not_zero(amount: int) -> int:
     return amount
 
 
-class Gift(BaseModel):
-    amount: Annotated[int, Field(ge=-HIGHEST, le=HIGHEST), AfterValidator(_not_zero)]
-    """Negative takes credits back"""
+Change = Annotated[int, Field(ge=-HIGHEST, le=HIGHEST), AfterValidator(_not_zero)]
+"""Negative takes credits back"""
 
 
-class Balance(BaseModel):
-    credits: int | None
-    """Empty for admins, who don't use them."""
+class OwnerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: Name
+    """Who has the credits: an account, a company..."""
+    person: Name | None = None
+    """Who gets the first credits, only once. The owner itself when it is empty"""
 
 
-class BalancesQuery(BaseModel):
-    owner_ids: Annotated[list[int], Field(max_length=100)]
+class UseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner: OwnerIn
+    action: Action
 
 
-class BalancesOut(BaseModel):
-    balances: dict[int, int]
+class RefundIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner: Name
 
 
-class CreditOut(BaseModel):
+class CostIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cost_usd: Annotated[Decimal, Field(ge=0, le=1000)]
+
+
+class Search(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owners: Annotated[list[OwnerIn], Field(max_length=100)]
+
+
+class GiftIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: Change
+    given_by: Name
+
+
+class OwnerOut(BaseModel):
+    """What an owner can still use."""
+
+    id: str
+    credits: int
+    allowance: int
+    allowance_left: int
+    allowance_period: Literal["day", "month"]
+    allowance_resets_at: datetime
+    daily_limit: int | None
+    used_today: int
+    day_resets_at: datetime
+    unlimited: bool
+    prices: dict[str, int]
+    own_rules: OwnerRules
+    """Only what is different from everyone"""
+
+
+class EntryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     amount: int
-    reason: Literal["welcome", "gift", "run", "refund"]
+    """Of the credits"""
+    allowance: int
+    """Of the allowance"""
+    reason: Literal["welcome", "gift", "use", "refund"]
+    action: str | None
     created_at: datetime
-
-
-class SettingsChange(BaseModel):
-    starting_credits: Annotated[int, Field(ge=0, le=HIGHEST)]
-
-
-class SettingsOut(BaseModel):
-    starting_credits: int
-    default_starting_credits: int
-    """From the environment. Used until an admin changes it."""

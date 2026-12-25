@@ -1,33 +1,82 @@
-from uuid import UUID as PyUUID
+from decimal import Decimal
 
-from sqlalchemy import UUID, BigInteger, Index, Integer, String, text
+from sqlalchemy import Boolean, Index, Integer, Numeric, String, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.database.models.model_base import ModelBase
 
 
-class CreditModel(ModelBase):
+class EntryModel(ModelBase):
     """
-    One line for each time the credits of an account changed. What it has is the sum of
+    One line for each time the credits of an owner changed. What it has is the sum of
     them, so it is always possible to say where the credits came from and went to.
     """
 
-    __tablename__ = "credits"
+    __tablename__ = "entries"
     __table_args__ = (
-        # So that nobody is welcomed twice
+        Index("ix_entries_owner", "project", "owner", "id"),
+        Index("ix_entries_reference", "project", "reference"),
+        # For what a whole project used today
+        Index("ix_entries_day", "project", "created_at"),
+        # So that nobody is welcomed twice, not even with another owner
         Index(
-            "ix_credits_welcome",
-            "owner_id",
+            "ix_entries_welcome",
+            "project",
+            "owner",
+            unique=True,
+            postgresql_where=text("reason = 'welcome'"),
+        ),
+        Index(
+            "ix_entries_welcome_person",
+            "project",
+            "person",
             unique=True,
             postgresql_where=text("reason = 'welcome'"),
         ),
     )
 
-    owner_id: Mapped[int] = mapped_column(BigInteger(), nullable=False, index=True)
+    project: Mapped[str] = mapped_column(String(40), nullable=False)
+    owner: Mapped[str] = mapped_column(String(80), nullable=False)
     amount: Mapped[int] = mapped_column(Integer(), nullable=False)
     """Negative when credits were used or taken back"""
+    allowance: Mapped[int] = mapped_column(Integer(), nullable=False, default=0)
+    """What was paid with the allowance. Negative when it was given back"""
+    price: Mapped[int] = mapped_column(Integer(), nullable=False, default=0)
+    """What the action costs, paid or not. Negative when it was given back"""
     reason: Mapped[str] = mapped_column(String(16), nullable=False)
-    """welcome, gift, run or refund"""
-    run_uuid: Mapped[PyUUID | None] = mapped_column(UUID(), nullable=True, index=True)
-    given_by: Mapped[int | None] = mapped_column(BigInteger(), nullable=True)
+    """welcome, gift, use or refund"""
+    action: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    reference: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    """What the project calls this use, to charge it only once"""
+    person: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    """In a welcome, who got it. Empty when the person already had one"""
+    given_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
     """The admin, in a gift"""
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    """What the project really paid for it"""
+
+
+class RulesModel(ModelBase):
+    """One line for each time someone changed them. The last one is in use."""
+
+    __tablename__ = "rules"
+    __table_args__ = (Index("ix_rules_project", "project", "id"),)
+
+    project: Mapped[str] = mapped_column(String(40), nullable=False)
+    changed_by: Mapped[str] = mapped_column(String(80), nullable=False)
+    values: Mapped[dict] = mapped_column(JSONB(), nullable=False)
+
+
+class OwnerRulesModel(ModelBase):
+    """The same, for one owner."""
+
+    __tablename__ = "owner_rules"
+    __table_args__ = (Index("ix_owner_rules_owner", "project", "owner", "id"),)
+
+    project: Mapped[str] = mapped_column(String(40), nullable=False)
+    owner: Mapped[str] = mapped_column(String(80), nullable=False)
+    changed_by: Mapped[str] = mapped_column(String(80), nullable=False)
+    allowance: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    daily_limit: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    unlimited: Mapped[bool] = mapped_column(Boolean(), nullable=False, default=False)

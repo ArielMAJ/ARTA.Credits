@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from fastapi import HTTPException, status
 
 
@@ -16,19 +18,39 @@ class AdminOnlyException(HTTPException):
         )
 
 
-class NotEnoughCreditsException(HTTPException):
-    def __init__(self):
+class Refused(HTTPException):
+    """The project decides what to say to people, from the code."""
+
+    def __init__(self, status_code: int, code: str, message: str, **more: object):
+        super().__init__(status_code, {"code": code, "message": message, **more})
+
+
+class NotEnoughCreditsException(Refused):
+    def __init__(self, price: int, resets_at: datetime | None = None):
         super().__init__(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="You have no credits left. Each simulation uses one.",
+            status.HTTP_402_PAYMENT_REQUIRED,
+            "NO_CREDITS",
+            "There aren't enough credits for this",
+            price=price,
+            # When there is an allowance to wait for
+            resets_at=resets_at.isoformat() if resets_at else None,
         )
 
 
-class AlreadyChargedException(HTTPException):
+class DailyLimitException(Refused):
+    def __init__(self, code: str, resets_at: datetime):
+        super().__init__(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            code,
+            "The limit of the day was reached",
+            resets_at=resets_at.isoformat(),
+        )
+
+
+class AlreadyChargedException(Refused):
     def __init__(self):
         super().__init__(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This simulation was already started",
+            status.HTTP_409_CONFLICT, "ALREADY_CHARGED", "This was already charged"
         )
 
 

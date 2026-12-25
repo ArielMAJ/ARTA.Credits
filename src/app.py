@@ -8,19 +8,16 @@ from src.config.env import Config
 from src.config.loguru import logger_config
 from src.entrypoints import monitoring, router
 from src.middleware.logger_middleware import LoggerMiddleware
-from src.utils.dependencies import api_key_dependency
-from src.utils.rate_limits import account_limit_dependency
+from src.utils.dependencies import project_dependency
 
 logger.configure(**logger_config())
-
-MIN_KEY_LENGTH = 32
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("starting up")
-    if len(Config.API_KEY or "") < MIN_KEY_LENGTH:
-        logger.error(f"API_KEY is missing or has less than {MIN_KEY_LENGTH} characters")
+    if not Config.PROJECTS:
+        logger.error("PROJECTS is missing, so nobody can use this service")
     yield
     logger.info("shutting down")
 
@@ -37,8 +34,8 @@ def get_app() -> FastAPI:
     # The documentation is only for development.
     _app = FastAPI(
         openapi_url="/openapi.json" if Config.ENABLE_DOCS else None,
-        title="EdgeSimPy.Credits",
-        description="Keeps the credits of each account.",
+        title="ARTA.Credits",
+        description="Credits and limits of use, for any project.",
         lifespan=lifespan,
     )
 
@@ -55,7 +52,7 @@ def get_app() -> FastAPI:
     _app.include_router(monitoring.router, tags=["Monitoring"])
     _app.include_router(
         router=router,
-        dependencies=[Depends(api_key_dependency), Depends(account_limit_dependency)],
+        dependencies=[Depends(project_dependency)],
     )
 
     return _app
