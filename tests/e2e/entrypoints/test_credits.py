@@ -2,7 +2,9 @@
 
 import asyncio
 from collections import Counter
+from datetime import datetime
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import NullPool, text
@@ -392,3 +394,22 @@ async def test_whose_it_is_can_be_known_later(shop):
     assert again["credits"] == first["credits"]
     # Who doesn't say it doesn't change it
     assert (await one.ask("GET", "/owners/c-9")).json()["person"] == "7"
+
+
+async def test_the_month_of_an_owner(shop):
+    one = shop(starting_credits=900, prices={"photo": 50}, metered=METERED)
+    for reference, action in (("a", "photo"), ("b", "photo"), ("c", "text")):
+        await one.use(reference=reference, action=action)
+    await one.ask("PUT", "/uses/a/cost", cost_usd=0.02)
+    await one.refund("b")
+    await one.use("bia")
+    today = datetime.now(ZoneInfo(Config.TIME_ZONE)).date().isoformat()
+    path = f"/owners/ana/usage?month={today[:7]}"
+    assert (await one.ask("GET", path)).json() == [
+        {"day": today, "action": "photo", "uses": 1, "credits": 115},
+        {"day": today, "action": "text", "uses": 1, "credits": 5},
+    ]
+    assert (await one.ask("GET", "/owners/ana/usage?month=2020-01")).json() == []
+    for wrong in ("", "2026-13", "2026-1", "x"):
+        response = await one.ask("GET", f"/owners/ana/usage?month={wrong}")
+        assert response.status_code == 422
