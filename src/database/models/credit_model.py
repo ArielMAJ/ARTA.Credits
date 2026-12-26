@@ -51,6 +51,8 @@ class EntryModel(ModelBase):
     """What the project calls this use, to charge it only once"""
     person: Mapped[str | None] = mapped_column(String(80), nullable=True)
     """In a welcome, who got it. Empty when the person already had one"""
+    belongs_to: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    """In a welcome, whose the owner is, also when the person already had one"""
     given_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
     """The admin, in a gift"""
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)

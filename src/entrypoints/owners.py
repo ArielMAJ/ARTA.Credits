@@ -18,9 +18,13 @@ async def list_owners(
     days: int = Query(30, ge=1, le=366),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0, le=1_000_000),
+    people: list[Name] = Query([], max_length=100),
 ) -> list[OwnerRow]:
-    """The ones that used the most first."""
-    return await credits.list_owners(search, days, limit, offset)
+    """
+    The ones that used the most first. With `search`, also the ones of these `people`, as
+    here nobody has a name.
+    """
+    return await credits.list_owners(search, days, limit, offset, people)
 
 
 @router.post("/search")
