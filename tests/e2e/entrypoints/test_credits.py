@@ -298,3 +298,34 @@ async def test_impossible_values(shop):
     ):
         response = await one.ask("PUT", "/rules", **rules, changed_by="ana")
         assert response.status_code == 422
+
+
+async def test_whose_each_owner_is(shop):
+    one, other = shop(starting_credits=5), shop()
+    owners = [{"id": id, "person": "7"} for id in ("c-1", "c-2")] + [{"id": "8"}]
+    await one.ask("POST", "/owners/search", owners=owners)
+    await other.ask("POST", "/owners/search", owners=[{"id": "x", "person": "7"}])
+
+    async def find(query: str) -> dict:
+        found = (await one.ask("GET", f"/owners?{query}")).json()
+        return {row["id"]: row["person"] for row in found}
+
+    assert await find("") == {"c-1": "7", "c-2": "7", "8": "8"}
+    # The second company got no credits, and is of the same person
+    assert await find("people=7") == {"c-1": "7", "c-2": "7"}
+    assert await find("people=8&people=9") == {"8": "8"}
+    assert await find("search=C-1&people=8") == {"c-1": "7", "8": "8"}
+    assert await find("search=nobody") == {}
+    many = "&".join(f"people={n}" for n in range(101))
+    assert (await one.ask("GET", f"/owners?{many}")).status_code == 422
+
+
+async def test_whose_it_is_can_be_known_later(shop):
+    one = shop(starting_credits=5)
+    # Someone opens it in the backoffice before the project uses it
+    first = (await one.ask("GET", "/owners/c-9")).json()
+    again = (await one.ask("GET", "/owners/c-9?person=7")).json()
+    assert (first["person"], again["person"]) == ("c-9", "7")
+    assert again["credits"] == first["credits"]
+    # Who doesn't say it doesn't change it
+    assert (await one.ask("GET", "/owners/c-9")).json()["person"] == "7"
