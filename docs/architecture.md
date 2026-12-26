@@ -59,7 +59,7 @@ sequenceDiagram
 
 ## 4. Data
 
-What an owner has is the sum of its lines in `entries`. No line is changed, except to write what a use cost.
+What an owner has is the sum of its lines in `entries`. No line is changed, except to write what a use cost and, with `metered` in the rules, the price that comes from it. An owner never ends owing: when it has less than that, it pays what it has.
 
 | Reason | Credits | When |
 | --- | --- | --- |

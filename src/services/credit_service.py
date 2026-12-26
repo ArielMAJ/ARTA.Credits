@@ -5,6 +5,7 @@ from decimal import Decimal
 from fastapi_async_sqlalchemy import db
 from sqlalchemy import (
     Date,
+    Function,
     String,
     bindparam,
     cast,
@@ -28,7 +29,7 @@ from src.exceptions.http_exceptions import (
     TooBusyException,
 )
 from src.schemas.credit_schema import OwnerIn, OwnerOut
-from src.schemas.project_schema import DayOut, OwnerRow, UsageOut
+from src.schemas.project_schema import DayOut, OwnerDay, OwnerRow, UsageOut
 from src.schemas.rules import OwnerRules, Rules
 from src.services.rules_service import RulesService
 
@@ -147,16 +148,32 @@ class CreditService:
                 reference=reference,
             )
 
-    async def write_cost(self, reference: str, cost_usd: Decimal) -> None:
-        """What it really cost, to choose the prices. It changes no credits."""
-        last = (
-            select(func.max(EntryModel.id))
-            .where(*self._of(reference), EntryModel.reason == "use")
-            .scalar_subquery()
+    async def write_cost(self, reference: str, cost_usd: Decimal) -> int | None:
+        """
+        What it really cost. When the price follows it, what was taken before is changed to
+        that price, up to what the owner has: nobody ends owing.
+        """
+        owner = await db.session.scalar(
+            select(EntryModel.owner).where(*self._of(reference)).limit(1)
         )
-        await db.session.execute(
-            update(EntryModel).where(EntryModel.id == last).values(cost_usd=cost_usd)
-        )
+        if owner is None:
+            return None
+        await self._lock(owner)
+        paid = await self._paid(owner, reference)
+        if not paid:
+            return None
+        paid.cost_usd = cost_usd
+        rules = await RulesService.current(self.project)
+        if rules.metered:
+            has = await self.owner(OwnerIn(id=owner))
+            paid.price = rules.metered.price_of(cost_usd)
+            if not has.unlimited:
+                free = has.allowance_left + paid.allowance
+                paid.allowance = min(paid.price, free)
+                own = has.credits - paid.amount
+                paid.amount = -min(paid.price - paid.allowance, own)
+        await db.session.flush()
+        return paid.price
 
     async def give(self, owner: str, amount: int, given_by: str) -> int:
         """Returns what it has afterwards."""
@@ -242,10 +259,7 @@ class CreditService:
     async def usage(self, days: int) -> UsageOut:
         since = _saved(datetime.now(UTC) - timedelta(days=days))
         # Of the day where it was used, as in the limits
-        moment = func.timezone(
-            Config.TIME_ZONE, func.timezone("UTC", EntryModel.created_at)
-        )
-        day = cast(moment, Date).label("day")
+        day = cast(self._day(), Date).label("day")
         is_use = EntryModel.reason == "use"
         uses = func.count().filter(is_use) - func.count().filter(~is_use)
         cost = func.coalesce(func.sum(EntryModel.cost_usd), 0)
@@ -276,6 +290,34 @@ class CreditService:
                 for day, action, uses, credits, cost in rows
             ],
             without_cost=without or 0,
+        )
+
+    async def usage_of(self, owner: str, month: str) -> list[OwnerDay]:
+        day = cast(self._day(), Date).label("day")
+        is_use = EntryModel.reason == "use"
+        uses = func.count().filter(is_use) - func.count().filter(~is_use)
+        rows = await db.session.execute(
+            select(day, EntryModel.action, uses, func.sum(EntryModel.price))
+            .where(
+                EntryModel.project == self.project.id,
+                EntryModel.owner == owner,
+                EntryModel.reason.in_(["use", "refund"]),
+                func.to_char(self._day(), "YYYY-MM") == month,
+            )
+            .group_by(day, EntryModel.action)
+            .order_by(day, EntryModel.action)
+        )
+        return [
+            OwnerDay(day=day, action=action or "", uses=uses, credits=credits)
+            for day, action, uses, credits in rows
+            if uses > 0 and credits > 0
+        ]
+
+    @staticmethod
+    def _day() -> Function:
+        """When a line was written, where the limits of the day are counted"""
+        return func.timezone(
+            Config.TIME_ZONE, func.timezone("UTC", EntryModel.created_at)
         )
 
     async def _check_limits(self, rules: Rules, has: OwnerOut, price: int) -> None:
@@ -411,5 +453,6 @@ def _describe(
         day_resets_at=times.next_day,
         unlimited=own.unlimited,
         prices=rules.prices,
+        currency=rules.metered.currency if rules.metered else None,
         own_rules=own,
     )

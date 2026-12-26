@@ -2,7 +2,9 @@
 
 import asyncio
 from collections import Counter
+from datetime import datetime
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import NullPool, text
@@ -274,8 +276,71 @@ async def test_cost_changes_no_credits(shop):
     one = shop(starting_credits=5)
     await one.use(reference="a")
     response = await one.ask("PUT", "/uses/a/cost", cost_usd=0.0123)
-    assert response.status_code == 204
+    assert response.json() == {"price": 1}
     assert (await one.has())["credits"] == 4
+    assert (await one.ask("PUT", "/uses/b/cost", cost_usd=1)).json() == {"price": None}
+
+
+# 5 cents, and ten times the cost in a currency of which a dollar is 5.50
+METERED = {"currency": "BRL", "rate": 5.5, "times": 10, "minimum": 5, "step": 5}
+
+
+async def test_the_price_follows_the_cost(shop):
+    one = shop(starting_credits=300, prices={"photo": 50}, metered=METERED)
+    assert (await one.has())["currency"] == "BRL"
+    for reference, cost, price in (
+        ("dear", 0.02, 115),
+        ("cheap", 0.001, 15),
+        ("free", 0, 5),
+    ):
+        before = (await one.has())["credits"]
+        assert (await one.use(reference=reference)).json()["credits"] == before - 50
+        # Saying it twice doesn't charge it twice
+        for _ in range(2):
+            found = await one.ask("PUT", f"/uses/{reference}/cost", cost_usd=cost)
+            assert found.json() == {"price": price}
+        assert (await one.has())["credits"] == before - price
+    # What is given back is what was paid in the end, and its cost changes nothing
+    await one.refund("dear")
+    late = await one.ask("PUT", "/uses/dear/cost", cost_usd=0.02)
+    assert late.json() == {"price": None}
+    has = await one.has()
+    assert (has["credits"], has["used_today"]) == (280, 20)
+
+
+async def test_nobody_ends_owing(shop):
+    one = shop(starting_credits=60, prices={"photo": 50}, metered=METERED)
+    await one.use(reference="a")
+    assert (await one.ask("PUT", "/uses/a/cost", cost_usd=1)).json()["price"] == 5505
+    assert (await one.has())["credits"] == 0
+    assert (await one.use()).status_code == 402
+    capped = shop(
+        starting_credits=60, prices={"photo": 50}, metered={**METERED, "most": 55}
+    )
+    await capped.use(reference="a")
+    await capped.ask("PUT", "/uses/a/cost", cost_usd=1)
+    assert (await capped.has())["credits"] == 5
+
+
+async def test_the_allowance_pays_the_difference_first(shop):
+    one = shop(
+        starting_credits=100, allowance=70, prices={"photo": 50}, metered=METERED
+    )
+    await one.use(reference="a")
+    await one.ask("PUT", "/uses/a/cost", cost_usd=0.02)
+    has = await one.has()
+    assert (has["allowance_left"], has["credits"]) == (0, 55)
+
+
+async def test_who_does_not_know_the_meter_does_not_turn_it_off(shop):
+    one = shop(metered=METERED)
+    changed = await one.ask("PUT", "/rules", starting_credits=7, changed_by="ana")
+    assert changed.json()["metered"]["times"] == 10
+    off = {"metered": None, "changed_by": "ana"}
+    assert (await one.ask("PUT", "/rules", **off)).json()["metered"] is None
+    for wrong in ({"rate": 0}, {"times": 0.5}, {"step": 0}, {"currency": "R$"}):
+        bad = {"metered": {**METERED, **wrong}, "changed_by": "ana"}
+        assert (await one.ask("PUT", "/rules", **bad)).status_code == 422
 
 
 async def test_impossible_values(shop):
@@ -329,3 +394,22 @@ async def test_whose_it_is_can_be_known_later(shop):
     assert again["credits"] == first["credits"]
     # Who doesn't say it doesn't change it
     assert (await one.ask("GET", "/owners/c-9")).json()["person"] == "7"
+
+
+async def test_the_month_of_an_owner(shop):
+    one = shop(starting_credits=900, prices={"photo": 50}, metered=METERED)
+    for reference, action in (("a", "photo"), ("b", "photo"), ("c", "text")):
+        await one.use(reference=reference, action=action)
+    await one.ask("PUT", "/uses/a/cost", cost_usd=0.02)
+    await one.refund("b")
+    await one.use("bia")
+    today = datetime.now(ZoneInfo(Config.TIME_ZONE)).date().isoformat()
+    path = f"/owners/ana/usage?month={today[:7]}"
+    assert (await one.ask("GET", path)).json() == [
+        {"day": today, "action": "photo", "uses": 1, "credits": 115},
+        {"day": today, "action": "text", "uses": 1, "credits": 5},
+    ]
+    assert (await one.ask("GET", "/owners/ana/usage?month=2020-01")).json() == []
+    for wrong in ("", "2026-13", "2026-1", "x"):
+        response = await one.ask("GET", f"/owners/ana/usage?month={wrong}")
+        assert response.status_code == 422

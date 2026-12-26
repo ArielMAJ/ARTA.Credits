@@ -45,6 +45,11 @@ class CostIn(BaseModel):
     cost_usd: Annotated[Decimal, Field(ge=0, le=1000)]
 
 
+class PriceOut(BaseModel):
+    price: int | None
+    """What it cost in the end. Empty when nobody paid for it"""
+
+
 class Search(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -74,6 +79,8 @@ class OwnerOut(BaseModel):
     day_resets_at: datetime
     unlimited: bool
     prices: dict[str, int]
+    currency: str | None = None
+    """When each credit is a cent of it, and the price follows what a use cost"""
     own_rules: OwnerRules
     """Only what is different from everyone"""
 

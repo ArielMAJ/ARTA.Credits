@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path
 
-from src.schemas.credit_schema import CostIn, OwnerOut, RefundIn, UseIn
+from src.schemas.credit_schema import CostIn, OwnerOut, PriceOut, RefundIn, UseIn
 from src.schemas.rules import Name
 from src.utils.dependencies import Credits
 
@@ -29,7 +29,10 @@ async def refund(credits: Credits, reference: Reference, of: RefundIn) -> None:
     await credits.refund(of.owner, reference)
 
 
-@router.put("/{reference}/cost", status_code=204)
-async def write_cost(credits: Credits, reference: Reference, cost: CostIn) -> None:
-    """What the project paid for it. Only to compare with the prices."""
-    await credits.write_cost(reference, cost.cost_usd)
+@router.put("/{reference}/cost")
+async def write_cost(credits: Credits, reference: Reference, cost: CostIn) -> PriceOut:
+    """
+    What the project paid for it. With `metered` in the rules, the price becomes the one of
+    this cost. Otherwise it is only to compare with the prices.
+    """
+    return PriceOut(price=await credits.write_cost(reference, cost.cost_usd))
