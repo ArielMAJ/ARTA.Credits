@@ -17,6 +17,7 @@ For the whole project, with `PUT /rules`:
 | `owner_daily_limit` | The most that one owner uses in a day, whatever it has |
 | `project_daily_limit` | The same for everyone together, to protect what the project pays |
 | `prices` | How many credits each action costs, as `{"photo": 2}`. One when it isn't there |
+| `metered` | Optional. A credit becomes a cent of `currency`, and the price of a use follows what it cost: `minimum` plus `times` its cost, with a dollar at `rate`, rounded up to a multiple of `step` and never above `most`. The price of the action is then only what is taken before |
 
 For one owner, with `PUT /owners/{owner}/rules`: another `allowance`, another `daily_limit`, or `unlimited`, which is only counted. This is how a plan works.
 
@@ -32,7 +33,7 @@ All but the last need the header `API-KEY`.
 | --- | --- |
 | `POST /uses/{reference}` | Pays, before doing it: `{"owner": {"id": "7", "person": "3"}, "action": "photo"}`. Answers what is left |
 | `POST /uses/{reference}/refund` | Gives it back when it didn't work: `{"owner": "7"}`. Repeating it does nothing |
-| `PUT /uses/{reference}/cost` | What the project really paid: `{"cost_usd": 0.0012}`. Only to choose good prices |
+| `PUT /uses/{reference}/cost` | What the project really paid: `{"cost_usd": 0.0012}`. To choose good prices or, with `metered`, to charge the right one. Answers with the `price` in the end |
 | `GET /owners/{owner}?person=` | What it has, its limits, and when they begin again |
 | `GET /owners/{owner}/history` | Where the credits came from and went to |
 | `POST /owners/search` | Many owners at once |

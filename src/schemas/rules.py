@@ -1,9 +1,10 @@
 """How a project gives and charges credits."""
 
 from datetime import UTC, datetime
+from decimal import ROUND_CEILING, Decimal
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
 
 HIGHEST = 1_000_000
 Amount = Annotated[int, Field(ge=0, le=HIGHEST)]
@@ -12,13 +13,42 @@ Name = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f]
 """Of an owner or a person: an id that doesn't change, and never a name or an email"""
 
 
-
 def _in_utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 Moment = Annotated[datetime, AfterValidator(_in_utc)]
 """The database has them in UTC and without saying so. Who reads the answer has to know"""
+
+
+class Metered(BaseModel):
+    """
+    The price follows what each use really cost the project. A credit is then a cent of
+    this currency, and the price of the action is only what is taken before doing it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    rate: Annotated[Decimal, Field(gt=0, le=10_000)]
+    """How much one dollar is, as the costs are in dollars"""
+    times: Annotated[Decimal, Field(ge=1, le=1_000)] = Decimal(1)
+    """How many times what it cost"""
+    minimum: Amount = 0
+    """Added to all of them"""
+    step: Annotated[int, Field(ge=1, le=1_000)] = 1
+    """Rounded up to a multiple of this"""
+    most: Annotated[int, Field(ge=1, le=HIGHEST)] = HIGHEST
+    """No use costs more than this"""
+
+    @field_serializer("rate", "times")
+    def _as_number(self, value: Decimal) -> float:
+        return float(value)
+
+    def price_of(self, cost_usd: Decimal) -> int:
+        cents = self.minimum + cost_usd * 100 * self.rate * self.times
+        steps = (cents / self.step).to_integral_value(ROUND_CEILING)
+        return min(int(steps) * self.step, self.most)
 
 
 class Rules(BaseModel):
@@ -39,9 +69,11 @@ class Rules(BaseModel):
         dict[Action, Annotated[int, Field(ge=0, le=10_000)]], Field(max_length=50)
     ] = {}
     """What each action costs. One credit when it isn't here"""
+    metered: Metered | None = None
 
     def price_of(self, action: str) -> int:
-        return self.prices.get(action, 1)
+        """What is taken before doing it."""
+        return self.prices.get(action, self.metered.minimum if self.metered else 1)
 
 
 class RulesIn(Rules):
