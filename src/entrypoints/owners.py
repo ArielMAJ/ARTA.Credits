@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Query
 
 from src.schemas.credit_schema import EntryOut, GiftIn, OwnerIn, OwnerOut, Search
-from src.schemas.project_schema import OwnerRow
+from src.schemas.project_schema import OwnerDay, OwnerRow
 from src.schemas.rules import Name, OwnerRules, OwnerRulesIn
 from src.services.rules_service import RulesService
 from src.utils.dependencies import Credits, CurrentProject, OwnerId
@@ -50,6 +50,16 @@ async def get_history(
 ) -> list[EntryOut]:
     """Where the credits came from and went to, the newest first."""
     return await credits.history(owner, limit, offset)  # type: ignore[return-value]
+
+
+@router.get("/{owner}/usage")
+async def get_usage(
+    credits: Credits,
+    owner: OwnerId,
+    month: str = Query(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$"),
+) -> list[OwnerDay]:
+    """What it used each day of a month (`2026-12`), in the time zone of the limits."""
+    return await credits.usage_of(owner, month)
 
 
 @router.post("/{owner}/gifts", status_code=204)

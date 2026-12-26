@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "arta-credits"
-version = "1.3.0"
+version = "1.4.0"
 description = "Credits and limits of use, for any project."
 authors = ["ArielMAJ <ariel.maj@hotmail.com>"]
 readme = "README.md"

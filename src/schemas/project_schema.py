@@ -60,6 +60,15 @@ class DayOut(BaseModel):
     cost_usd: float
 
 
+class OwnerDay(BaseModel):
+    """Without what it cost the project, as this is for the owner to see"""
+
+    day: date
+    action: str
+    uses: int
+    credits: int
+
+
 class UsageOut(BaseModel):
     days: list[DayOut]
     """Without what was given back. Only the ones with something"""

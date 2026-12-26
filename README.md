@@ -40,6 +40,7 @@ All but the last need the header `API-KEY`.
 | `POST /owners/{owner}/gifts` | Gives credits, or takes them with a negative `amount` |
 | `PUT /owners/{owner}/rules` | What is different for this owner |
 | `GET /owners?search=&days=&people=` | The owners that used the most, and whose each one is. `people` finds the ones of some people, as here nobody has a name or an email |
+| `GET /owners/{id}/usage?month=2026-12` | What an owner used each day of a month, by action |
 | `GET /usage?days=` | What was used each day, and what it cost |
 | `GET /rules`, `PUT /rules` | The rules of the project |
 | `GET /health` | Answers when the service is running |
