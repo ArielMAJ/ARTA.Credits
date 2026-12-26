@@ -48,6 +48,8 @@ class OwnerRow(BaseModel):
     used: int
     """Credits, in the days that were asked"""
     last_used_at: Moment | None
+    person: str | None
+    """Whose it is. The same as `id` when it is an account, and empty when unknown"""
 
 
 class DayOut(BaseModel):

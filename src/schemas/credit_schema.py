@@ -67,6 +67,8 @@ class OwnerOut(BaseModel):
     """What an owner can still use."""
 
     id: str
+    person: str | None
+    """Whose it is, when it is known"""
     credits: int
     allowance: int
     allowance_left: int

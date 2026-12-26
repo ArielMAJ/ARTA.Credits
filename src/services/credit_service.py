@@ -9,6 +9,7 @@ from sqlalchemy import (
     bindparam,
     cast,
     func,
+    or_,
     select,
     text,
 )
@@ -76,6 +77,7 @@ class CreditService:
                     ),
                     0,
                 ),
+                func.max(EntryModel.belongs_to),
             )
             .where(EntryModel.project == self.project.id, EntryModel.owner.in_(ids))
             .group_by(EntryModel.owner)
@@ -210,18 +212,31 @@ class CreditService:
         return max(0, used or 0)
 
     async def list_owners(
-        self, search: str, days: int, limit: int, offset: int
+        self,
+        search: str,
+        days: int,
+        limit: int,
+        offset: int,
+        people: list[str] | None = None,
     ) -> list[OwnerRow]:
         since = _saved(datetime.now(UTC) - timedelta(days=days))
         used = func.coalesce(
             func.sum(EntryModel.price).filter(EntryModel.created_at >= since), 0
         )
         last = func.max(EntryModel.created_at).filter(EntryModel.reason == "use")
-        query = select(EntryModel.owner, func.sum(EntryModel.amount), used, last).where(
-            EntryModel.project == self.project.id
-        )
-        if search:
-            query = query.where(EntryModel.owner.icontains(search, autoescape=True))
+        is_mine = EntryModel.project == self.project.id
+        whose = func.max(EntryModel.belongs_to)
+        query = select(
+            EntryModel.owner, func.sum(EntryModel.amount), used, last, whose
+        ).where(is_mine)
+        if search or people:
+            of_them = select(EntryModel.owner).where(
+                is_mine, EntryModel.belongs_to.in_(people or [])
+            )
+            which = [EntryModel.owner.in_(people or []), EntryModel.owner.in_(of_them)]
+            if search:
+                which.append(EntryModel.owner.icontains(search, autoescape=True))
+            query = query.where(or_(*which))
         rows = await db.session.execute(
             query.group_by(EntryModel.owner)
             .order_by(used.desc(), EntryModel.owner)
@@ -229,8 +244,14 @@ class CreditService:
             .offset(offset)
         )
         return [
-            OwnerRow(id=owner, credits=credits, used=max(0, used), last_used_at=last)
-            for owner, credits, used, last in rows
+            OwnerRow(
+                id=owner,
+                credits=credits,
+                used=max(0, used),
+                last_used_at=last,
+                person=person,
+            )
+            for owner, credits, used, last, person in rows
         ]
 
     async def usage(self, days: int) -> UsageOut:
@@ -305,15 +326,29 @@ class CreditService:
         return credits or 0
 
     async def _welcome(self, owners: list[OwnerIn], credits: int) -> None:
+        is_welcome = (
+            EntryModel.project == self.project.id,
+            EntryModel.reason == "welcome",
+        )
+
         async def new_ones() -> list[OwnerIn]:
-            known = await db.session.scalars(
-                select(EntryModel.owner).where(
-                    EntryModel.project == self.project.id,
-                    EntryModel.owner.in_([owner.id for owner in owners]),
-                    EntryModel.reason == "welcome",
+            known = await db.session.execute(
+                select(EntryModel.owner, EntryModel.belongs_to).where(
+                    *is_welcome, EntryModel.owner.in_([owner.id for owner in owners])
                 )
             )
-            welcomed = set(known.all())
+            welcomed = {owner: person for owner, person in known}
+            for owner in owners:
+                # Who looked at it first may not have said whose it is
+                if owner.id in welcomed and owner.person not in (
+                    None,
+                    welcomed[owner.id],
+                ):
+                    await db.session.execute(
+                        update(EntryModel)
+                        .where(*is_welcome, EntryModel.owner == owner.id)
+                        .values(belongs_to=owner.person)
+                    )
             return [owner for owner in owners if owner.id not in welcomed]
 
         if not await new_ones():
@@ -323,6 +358,7 @@ class CreditService:
             person = owner.person or owner.id
             line = {"project": self.project.id, "owner": owner.id, "reason": "welcome"}
             now = datetime.utcnow()
+            line["belongs_to"] = person
             line |= {"allowance": 0, "price": 0, "created_at": now, "updated_at": now}
             # The second one is for who already had them with another owner
             for more in (
@@ -371,13 +407,14 @@ def _saved(moment: datetime) -> datetime:
 
 
 def _describe(
-    id: str, sums: list[int], rules: Rules, own: OwnerRules, times: Times
+    id: str, sums: list, rules: Rules, own: OwnerRules, times: Times
 ) -> OwnerOut:
-    credits, used_allowance, used_today = sums
+    credits, used_allowance, used_today, person = sums
     allowance = rules.allowance if own.allowance is None else own.allowance
     limit = rules.owner_daily_limit if own.daily_limit is None else own.daily_limit
     return OwnerOut(
         id=id,
+        person=person,
         credits=credits,
         allowance=allowance,
         # Something of yesterday can be given back today
