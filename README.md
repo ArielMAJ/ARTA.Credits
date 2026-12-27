@@ -13,13 +13,20 @@ For the whole project, with `PUT /rules`:
 | Rule | What it does |
 | --- | --- |
 | `starting_credits` | To try it. Once for each person, also when the person has many owners |
-| `allowance`, `allowance_period` | What everyone can use for free each `day` or `month`. It comes back by itself, doesn't add up, and is used before the credits |
+| `allowance`, `allowance_period` | What everyone can use for free each `day`, `week` (from Monday) or `month`. It comes back by itself, doesn't add up, and is used before the credits |
+| `session_allowance` | Optional. The most of the allowance that one person of an owner uses in 5 hours, counted from the first use, so that nobody spends alone what is of all. After it, credits pay |
 | `owner_daily_limit` | The most that one owner uses in a day, whatever it has |
 | `project_daily_limit` | The same for everyone together, to protect what the project pays |
 | `prices` | How many credits each action costs, as `{"photo": 2}`. One when it isn't there |
 | `metered` | Optional. A credit becomes a cent of `currency`, and the price of a use follows what it cost: `minimum` plus `times` its cost, with a dollar at `rate`, rounded up to a multiple of `step` and never above `most`. The price of the action is then only what is taken before |
 
-For one owner, with `PUT /owners/{owner}/rules`: another `allowance`, another `daily_limit`, or `unlimited`, which is only counted. This is how a plan works.
+For one owner, with `PUT /owners/{owner}/rules`: another `allowance`, `session_allowance` or `daily_limit`, or `unlimited`, which is only counted. This is how a plan works.
+
+Without `session_allowance` or `metered` in the request, the ones that are there stay, so that who doesn't know them can't turn them off.
+
+Credits can end on a date (`POST /owners/{owner}/grants`), such as the ones of a plan. What ends first is used first, and the credits that never end are the last. What nobody used until then is gone, with nothing to run at that moment.
+
+An owner chooses, with `PUT /owners/{owner}/spending`, if its credits are used when the allowance ends, and how many in a month. A use that already began is never charged above that.
 
 Changes apply to the next request, without a new deploy. The day begins at midnight in `TIME_ZONE`.
 
@@ -31,13 +38,17 @@ All but the last need the header `API-KEY`.
 
 | Request | What it does |
 | --- | --- |
-| `POST /uses/{reference}` | Pays, before doing it: `{"owner": {"id": "7", "person": "3"}, "action": "photo"}`. Answers what is left |
+| `POST /uses/{reference}` | Pays, before doing it: `{"owner": {"id": "7", "person": "3"}, "action": "photo", "by": "9"}`. `by` is who is using it, for the session. Answers what is left |
 | `POST /uses/{reference}/refund` | Gives it back when it didn't work: `{"owner": "7"}`. Repeating it does nothing |
 | `PUT /uses/{reference}/cost` | What the project really paid: `{"cost_usd": 0.0012}`. To choose good prices or, with `metered`, to charge the right one. Answers with the `price` in the end |
-| `GET /owners/{owner}?person=` | What it has, its limits, and when they begin again |
+| `GET /owners/{owner}?person=&by=` | What it has, its limits, and when they begin again. The `session` is the one of `by` |
+| `GET /owners/{owner}/people` | How much of the allowance that is running each person used |
 | `GET /owners/{owner}/history` | Where the credits came from and went to |
 | `POST /owners/search` | Many owners at once |
 | `POST /owners/{owner}/gifts` | Gives credits, or takes them with a negative `amount` |
+| `POST /owners/{owner}/grants` | Gives credits that end: `{"reference": "payment-1", "kind": "bonus", "amount": 50, "expires_at": "2027-01-30T00:00:00Z", "given_by": "billing"}`. Repeating the reference gives nothing more |
+| `POST /owners/{owner}/grants/{reference}/revoke` | Ends them now: `{"revoked_by": "billing"}`. Can be repeated |
+| `PUT /owners/{owner}/spending` | `{"enabled": true, "monthly_limit": 2000, "changed_by": "3"}` |
 | `PUT /owners/{owner}/rules` | What is different for this owner |
 | `GET /owners?search=&days=&people=` | The owners that used the most, and whose each one is. `people` finds the ones of some people, as here nobody has a name or an email |
 | `GET /owners/{id}/usage?month=2026-12` | What an owner used each day of a month, by action |
@@ -49,7 +60,7 @@ The project chooses the `reference`, different for each use, so that nothing is 
 
 | Status | Code | |
 | --- | --- | --- |
-| 402 | `NO_CREDITS` | `resets_at` says when the allowance comes back, if it is enough |
+| 402 | `NO_CREDITS` | `limit` says what ended, the `session` of the person or the `allowance` of all, and `resets_at` when it comes back, if waiting is enough |
 | 429 | `OWNER_DAILY_LIMIT`, `PROJECT_DAILY_LIMIT` | `resets_at` says when the day ends |
 | 409 | `ALREADY_CHARGED` | This reference was already paid |
 

@@ -6,9 +6,12 @@ from fastapi_async_sqlalchemy import db
 from sqlalchemy import (
     Date,
     Function,
+    Row,
     String,
+    Subquery,
     bindparam,
     cast,
+    delete,
     func,
     or_,
     select,
@@ -20,24 +23,37 @@ from sqlalchemy.exc import DBAPIError
 
 from src.config.env import Config
 from src.config.projects import Project
-from src.database.models.credit_model import EntryModel
+from src.database.models.credit_model import EntryModel, GrantModel, GrantUseModel
 from src.exceptions.http_exceptions import (
     AlreadyChargedException,
     CreditsBelowZeroException,
     DailyLimitException,
     NotEnoughCreditsException,
+    NotFoundException,
     TooBusyException,
 )
-from src.schemas.credit_schema import OwnerIn, OwnerOut
+from src.schemas.credit_schema import (
+    GrantIn,
+    GrantOut,
+    OwnerIn,
+    OwnerOut,
+    PersonOut,
+    SessionOut,
+    SpendingOut,
+)
 from src.schemas.project_schema import DayOut, OwnerDay, OwnerRow, UsageOut
 from src.schemas.rules import OwnerRules, Rules
 from src.services.rules_service import RulesService
+
+SESSION = timedelta(hours=5)
+"""From the first use of someone. The next one begins with what comes after it"""
 
 
 @dataclass(frozen=True)
 class Times:
     """Where the day and the allowance began, and when they begin again."""
 
+    month: datetime
     day: datetime
     next_day: datetime
     period: datetime
@@ -80,41 +96,77 @@ class CreditService:
                     0,
                 ),
                 func.max(EntryModel.belongs_to),
+                func.coalesce(
+                    -func.sum(EntryModel.amount).filter(
+                        EntryModel.created_at >= _saved(times.month),
+                        EntryModel.reason.in_(["use", "refund"]),
+                    ),
+                    0,
+                ),
             )
             .where(EntryModel.project == self.project.id, EntryModel.owner.in_(ids))
             .group_by(EntryModel.owner)
         )
         sums = {owner: used for owner, *used in rows}
+        ended = self._ended()
+        lost = dict(
+            (await db.session.execute(select(ended).where(ended.c.owner.in_(ids))))
+            .tuples()
+            .all()
+        )
+        running = await self._running(ids)
+        spending = await RulesService.spending_of(self.project, ids)
         return [
-            _describe(id, sums[id], rules, own.get(id, OwnerRules()), times)
+            _describe(
+                id,
+                sums[id],
+                rules,
+                own.get(id, OwnerRules()),
+                times,
+                [grant for grant in running if grant.owner == id],
+                lost.get(id, 0),
+                spending.get(id, SpendingOut()),
+            )
             for id in dict.fromkeys(ids)
         ]
 
-    async def owner(self, owner: OwnerIn) -> OwnerOut:
-        return (await self.owners([owner]))[0]
+    async def owner(self, owner: OwnerIn, by: str | None = None) -> OwnerOut:
+        has = (await self.owners([owner]))[0]
+        limit = has.own_rules.session_allowance
+        if limit is None:
+            limit = (await RulesService.current(self.project)).session_allowance
+        if limit is not None:
+            has.session = await self._session(owner.id, by or has.person, limit)
+        return has
 
-    async def use(self, owner: OwnerIn, action: str, reference: str) -> OwnerOut:
+    async def use(
+        self, owner: OwnerIn, action: str, reference: str, by: str | None = None
+    ) -> OwnerOut:
         """
-        Pays for an action, first with the allowance. Can be repeated with the same
-        reference only after it was given back.
+        Pays for an action, first with the allowance, up to what is left of the session of
+        this person. Can be repeated with the same reference only after it was given back.
         """
         await self._lock(owner.id)
         if await self._paid(owner.id, reference):
             raise AlreadyChargedException()
         rules = await RulesService.current(self.project)
-        has = await self.owner(owner)
+        has = await self.owner(owner, by)
         price = rules.price_of(action)
         await self._check_limits(rules, has, price)
         from_allowance = from_credits = 0
         if not has.unlimited:
-            from_allowance = min(price, has.allowance_left)
+            free = has.allowance_left
+            if has.session:
+                free = min(free, has.session.left)
+            from_allowance = min(price, free)
             from_credits = price - from_allowance
-        if from_credits > has.credits:
-            can_wait = price <= has.allowance
-            raise NotEnoughCreditsException(
-                price, has.allowance_resets_at if can_wait else None
-            )
-        await EntryModel.new(
+        if from_credits > _can_spend(has):
+            raise _not_enough(has, price)
+        began = None
+        if has.session:
+            resets_at = has.session.resets_at
+            began = resets_at - SESSION if resets_at else datetime.now(UTC)
+        entry = await EntryModel.new(
             project=self.project.id,
             owner=owner.id,
             amount=-from_credits,
@@ -123,21 +175,18 @@ class CreditService:
             reason="use",
             action=action,
             reference=reference,
+            used_by=by or has.person or owner.id,
+            session_at=_saved(began) if began else None,
         )
-        return has.model_copy(
-            update={
-                "credits": has.credits - from_credits,
-                "allowance_left": has.allowance_left - from_allowance,
-                "used_today": has.used_today + price,
-            }
-        )
+        await self._take(entry, from_credits)
+        return await self.owner(owner, by)
 
     async def refund(self, owner: str, reference: str) -> None:
         """Gives back what a use cost. Repeating it does nothing."""
         await self._lock(owner)
         paid = await self._paid(owner, reference)
         if paid:
-            await EntryModel.new(
+            entry = await EntryModel.new(
                 project=self.project.id,
                 owner=owner,
                 amount=-paid.amount,
@@ -146,7 +195,17 @@ class CreditService:
                 reason="refund",
                 action=paid.action,
                 reference=reference,
+                used_by=paid.used_by,
+                session_at=paid.session_at,
             )
+            # To where they came from, so that what ended meanwhile doesn't come back
+            taken = await db.session.scalars(
+                select(GrantUseModel).where(GrantUseModel.entry_id == paid.id)
+            )
+            for part in taken.all():
+                await GrantUseModel.new(
+                    grant_id=part.grant_id, entry_id=entry.id, amount=-part.amount
+                )
 
     async def write_cost(self, reference: str, cost_usd: Decimal) -> int | None:
         """
@@ -165,15 +224,82 @@ class CreditService:
         paid.cost_usd = cost_usd
         rules = await RulesService.current(self.project)
         if rules.metered:
-            has = await self.owner(OwnerIn(id=owner))
-            paid.price = rules.metered.price_of(cost_usd)
-            if not has.unlimited:
-                free = has.allowance_left + paid.allowance
-                paid.allowance = min(paid.price, free)
-                own = has.credits - paid.amount
-                paid.amount = -min(paid.price - paid.allowance, own)
+            await self._charge_again(paid, rules.metered.price_of(cost_usd))
         await db.session.flush()
         return paid.price
+
+    async def _charge_again(self, paid: EntryModel, price: int) -> None:
+        """As if the use had always had this price."""
+        took = -paid.amount
+        paid.amount = paid.allowance = paid.price = 0
+        await db.session.execute(
+            delete(GrantUseModel).where(GrantUseModel.entry_id == paid.id)
+        )
+        await db.session.flush()
+        has = await self.owner(OwnerIn(id=paid.owner), paid.used_by)
+        paid.price = price
+        if has.unlimited:
+            return
+        free = has.allowance_left
+        if took and has.session and paid.session_at:
+            # The session was over and credits were paying, so they go on paying. Without
+            # them, the use that ends a session may go over it, and only takes of the
+            # allowance of the owner
+            used = await self._used_in(paid.owner, paid.used_by, paid.session_at)
+            free = min(free, max(0, has.session.allowance - used))
+        paid.allowance = min(price, free)
+        paid.amount = -min(price - paid.allowance, _can_spend(has, took))
+        await db.session.flush()
+        await self._take(paid, -paid.amount)
+
+    async def grant(self, owner: str, new: GrantIn) -> None:
+        await self._lock(owner)
+        if await self._grant(owner, new.reference):
+            return
+        await EntryModel.new(
+            project=self.project.id,
+            owner=owner,
+            amount=new.amount,
+            reason="grant",
+            action=new.kind,
+            reference=new.reference,
+            given_by=new.given_by,
+        )
+        await GrantModel.new(
+            project=self.project.id,
+            owner=owner,
+            **new.model_dump(exclude={"expires_at"}),
+            expires_at=_saved(new.expires_at),
+        )
+
+    async def revoke(self, owner: str, reference: str, revoked_by: str) -> None:
+        """They end now. What is given back to them later ends with them."""
+        await self._lock(owner)
+        grant = await self._grant(owner, reference)
+        if not grant:
+            raise NotFoundException()
+        now = _saved(datetime.now(UTC))
+        if grant.expires_at > now:
+            grant.expires_at = now
+            grant.revoked_by = revoked_by
+            await db.session.flush()
+
+    async def people(self, owner: str) -> list[PersonOut]:
+        times = await self._times(await RulesService.current(self.project))
+        used = func.sum(EntryModel.allowance)
+        rows = await db.session.execute(
+            select(EntryModel.used_by, used)
+            .where(
+                EntryModel.project == self.project.id,
+                EntryModel.owner == owner,
+                EntryModel.used_by.is_not(None),
+                EntryModel.created_at >= _saved(times.period),
+            )
+            .group_by(EntryModel.used_by)
+            .having(used > 0)
+            .order_by(used.desc(), EntryModel.used_by)
+        )
+        return [PersonOut(person=person, used=used) for person, used in rows]
 
     async def give(self, owner: str, amount: int, given_by: str) -> int:
         """Returns what it has afterwards."""
@@ -182,13 +308,14 @@ class CreditService:
         credits = await self._credits(owner) + amount
         if credits < 0:
             raise CreditsBelowZeroException()
-        await EntryModel.new(
+        entry = await EntryModel.new(
             project=self.project.id,
             owner=owner,
             amount=amount,
             reason="gift",
             given_by=given_by,
         )
+        await self._take(entry, -amount)
         return credits
 
     async def history(self, owner: str, limit: int, offset: int) -> list[EntryModel]:
@@ -228,9 +355,15 @@ class CreditService:
         last = func.max(EntryModel.created_at).filter(EntryModel.reason == "use")
         is_mine = EntryModel.project == self.project.id
         whose = func.max(EntryModel.belongs_to)
-        query = select(
-            EntryModel.owner, func.sum(EntryModel.amount), used, last, whose
-        ).where(is_mine)
+        ended = self._ended()
+        lost = func.coalesce(func.max(ended.c.left), 0)
+        query = (
+            select(
+                EntryModel.owner, func.sum(EntryModel.amount) - lost, used, last, whose
+            )
+            .outerjoin(ended, ended.c.owner == EntryModel.owner)
+            .where(is_mine)
+        )
         if search or people:
             of_them = select(EntryModel.owner).where(
                 is_mine, EntryModel.belongs_to.in_(people or [])
@@ -350,7 +483,105 @@ class CreditService:
                 EntryModel.project == self.project.id, EntryModel.owner == owner
             )
         )
-        return credits or 0
+        ended = self._ended()
+        lost = await db.session.scalar(
+            select(ended.c.left).where(ended.c.owner == owner)
+        )
+        return (credits or 0) - (lost or 0)
+
+    def _left(self) -> Subquery:
+        """What no use took of each grant."""
+        taken = func.coalesce(func.sum(GrantUseModel.amount), 0)
+        return (
+            select(
+                GrantModel.id,
+                GrantModel.owner,
+                GrantModel.reference,
+                GrantModel.kind,
+                GrantModel.amount,
+                GrantModel.expires_at,
+                (GrantModel.amount - taken).label("left"),
+            )
+            .outerjoin(GrantUseModel, GrantUseModel.grant_id == GrantModel.id)
+            .where(GrantModel.project == self.project.id)
+            .group_by(GrantModel.id)
+            .subquery()
+        )
+
+    def _ended(self) -> Subquery:
+        """
+        What each owner lost with the date of its grants. It is still in the sum of the
+        entries, as nothing runs when they end.
+        """
+        grants = self._left()
+        return (
+            select(grants.c.owner, func.sum(grants.c.left).label("left"))
+            .where(grants.c.expires_at <= _saved(datetime.now(UTC)))
+            .group_by(grants.c.owner)
+            .subquery()
+        )
+
+    async def _running(self, owners: list[str]) -> list[Row]:
+        """The grants that didn't end, from the first to end."""
+        grants = self._left()
+        rows = await db.session.execute(
+            select(grants)
+            .where(
+                grants.c.owner.in_(owners),
+                grants.c.expires_at > _saved(datetime.now(UTC)),
+            )
+            .order_by(grants.c.expires_at, grants.c.id)
+        )
+        return list(rows.all())
+
+    async def _take(self, entry: EntryModel, amount: int) -> None:
+        """From the grants that end first. What they don't have is of the others."""
+        if amount <= 0:
+            return
+        for grant in await self._running([entry.owner]):
+            part = min(amount, grant.left)
+            if part > 0:
+                await GrantUseModel.new(
+                    grant_id=grant.id, entry_id=entry.id, amount=part
+                )
+                amount -= part
+
+    async def _grant(self, owner: str, reference: str) -> GrantModel | None:
+        return await GrantModel.get(
+            GrantModel.project == self.project.id,
+            GrantModel.owner == owner,
+            GrantModel.reference == reference,
+        )
+
+    async def _session(self, owner: str, by: str | None, limit: int) -> SessionOut:
+        by = by or owner
+        began = await db.session.scalar(
+            select(func.max(EntryModel.session_at)).where(
+                EntryModel.project == self.project.id,
+                EntryModel.owner == owner,
+                EntryModel.used_by == by,
+                EntryModel.session_at > _saved(datetime.now(UTC) - SESSION),
+            )
+        )
+        if began is None:
+            return SessionOut(allowance=limit, left=limit, resets_at=None)
+        used = await self._used_in(owner, by, began)
+        return SessionOut(
+            allowance=limit,
+            left=max(0, limit - used),
+            resets_at=began.replace(tzinfo=UTC) + SESSION,
+        )
+
+    async def _used_in(self, owner: str, by: str | None, began: datetime) -> int:
+        used = await db.session.scalar(
+            select(func.coalesce(func.sum(EntryModel.allowance), 0)).where(
+                EntryModel.project == self.project.id,
+                EntryModel.owner == owner,
+                EntryModel.used_by == by,
+                EntryModel.session_at == began,
+            )
+        )
+        return used or 0
 
     async def _welcome(self, owners: list[OwnerIn], credits: int) -> None:
         is_welcome = (
@@ -401,11 +632,13 @@ class CreditService:
         # In the database, which knows the time zones and has only one clock
         row = await db.session.execute(
             text("""
-                SELECT day,
+                SELECT date_trunc('month', now(), :zone), day,
                        (day AT TIME ZONE :zone + interval '1 day') AT TIME ZONE :zone,
                        period,
                        (period AT TIME ZONE :zone + CASE :unit
-                           WHEN 'month' THEN interval '1 month' ELSE interval '1 day'
+                           WHEN 'month' THEN interval '1 month'
+                           WHEN 'week' THEN interval '1 week'
+                           ELSE interval '1 day'
                        END) AT TIME ZONE :zone
                 FROM (SELECT date_trunc('day', now(), :zone) AS day,
                              date_trunc(:unit, now(), :zone) AS period) AS began
@@ -433,16 +666,50 @@ def _saved(moment: datetime) -> datetime:
     return moment.astimezone(UTC).replace(tzinfo=None)
 
 
+def _can_spend(has: OwnerOut, took: int = 0) -> int:
+    """
+    Of its credits, with what the owner chose about them. `took` is what a use that already
+    began had taken, which it can always keep.
+    """
+    if not has.spending.enabled:
+        return min(has.credits, took)
+    if has.spending.monthly_limit is None:
+        return has.credits
+    left = has.spending.monthly_limit - has.spending.used_this_month
+    return min(has.credits, max(took, left))
+
+
+def _not_enough(has: OwnerOut, price: int) -> NotEnoughCreditsException:
+    """Says what ended, and until when, if waiting is enough."""
+    session = has.session
+    if session and session.left < min(price, has.allowance_left):
+        can_wait = price <= session.allowance
+        return NotEnoughCreditsException(
+            price, "session", session.resets_at if can_wait else None
+        )
+    can_wait = price <= has.allowance
+    return NotEnoughCreditsException(
+        price, "allowance", has.allowance_resets_at if can_wait else None
+    )
+
+
 def _describe(
-    id: str, sums: list, rules: Rules, own: OwnerRules, times: Times
+    id: str,
+    sums: list,
+    rules: Rules,
+    own: OwnerRules,
+    times: Times,
+    grants: list[Row],
+    lost: int,
+    spending: SpendingOut,
 ) -> OwnerOut:
-    credits, used_allowance, used_today, person = sums
+    credits, used_allowance, used_today, person, spent = sums
     allowance = rules.allowance if own.allowance is None else own.allowance
     limit = rules.owner_daily_limit if own.daily_limit is None else own.daily_limit
     return OwnerOut(
         id=id,
         person=person,
-        credits=credits,
+        credits=credits - lost,
         allowance=allowance,
         # Something of yesterday can be given back today
         allowance_left=max(0, allowance - max(0, used_allowance)),
@@ -455,4 +722,15 @@ def _describe(
         prices=rules.prices,
         currency=rules.metered.currency if rules.metered else None,
         own_rules=own,
+        grants=[
+            GrantOut(
+                reference=grant.reference,
+                kind=grant.kind,
+                amount=grant.amount,
+                left=grant.left,
+                expires_at=grant.expires_at.replace(tzinfo=UTC),
+            )
+            for grant in grants
+        ],
+        spending=spending.model_copy(update={"used_this_month": max(0, spent)}),
     )
