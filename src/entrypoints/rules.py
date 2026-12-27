@@ -33,12 +33,13 @@ async def change_rules(
 ) -> RulesOut:
     """
     Replaces all of them, from the next request on. New first credits are only for who
-    arrives after. Without `metered` it stays as it is, so that who doesn't know about it
-    can't turn it off.
+    arrives after. Without `metered` or `session_allowance` they stay as they are, so that
+    who doesn't know about them can't turn them off.
     """
     rules = Rules(**new.model_dump(exclude={"changed_by"}))
-    if "metered" not in new.model_fields_set:
+    unknown = {"metered", "session_allowance"} - new.model_fields_set
+    if unknown:
         now = await RulesService.current(project)
-        rules = rules.model_copy(update={"metered": now.metered})
+        rules = rules.model_copy(update={key: getattr(now, key) for key in unknown})
     await RulesService.change(project, rules, new.changed_by)
     return await get_rules(project, credits)

@@ -158,7 +158,7 @@ async def test_a_use_is_paid_and_given_back_once(shop):
     assert (await one.has())["credits"] == 4
 
 
-@pytest.mark.parametrize("period, days", [("day", 1), ("month", 31)])
+@pytest.mark.parametrize("period, days", [("day", 1), ("week", 7), ("month", 31)])
 async def test_the_allowance_comes_back(shop, period, days):
     one = shop(allowance=2, allowance_period=period)
     assert codes([await one.use() for _ in range(3)]) == {"OK": 2, "NO_CREDITS": 1}
@@ -356,6 +356,7 @@ async def test_impossible_values(shop):
         assert (await one.ask("POST", path, **body)).status_code == 422
     for rules in (
         {"allowance": -1},
+        {"session_allowance": -1},
         {"allowance_period": "year"},
         {"prices": {"photo": -1}},
         {"starting_credits": 10**9},

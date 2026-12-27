@@ -2,9 +2,17 @@
 
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_serializer,
+)
 
 HIGHEST = 1_000_000
 Amount = Annotated[int, Field(ge=0, le=HIGHEST)]
@@ -17,6 +25,7 @@ def _in_utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+Period = Literal["day", "week", "month"]
 Moment = Annotated[datetime, AfterValidator(_in_utc)]
 """The database has them in UTC and without saying so. Who reads the answer has to know"""
 
@@ -51,7 +60,27 @@ class Metered(BaseModel):
         return min(int(steps) * self.step, self.most)
 
 
-class Rules(BaseModel):
+class WithSession(BaseModel):
+    """
+    Only says `session_allowance` when there is one, as the projects that came before it
+    refuse what they don't know.
+    """
+
+    session_allowance: Amount | None = None
+    """
+    The most of the allowance that one person of the owner uses in some hours in a row, so
+    that nobody spends alone what is of everyone. The credits come after it
+    """
+
+    @model_serializer(mode="wrap")
+    def _without_the_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        values = dump(self)
+        if values.get("session_allowance") is None:
+            values.pop("session_allowance", None)
+        return values
+
+
+class Rules(WithSession):
     """What is the same for everyone in the project."""
 
     model_config = ConfigDict(extra="forbid")
@@ -60,7 +89,8 @@ class Rules(BaseModel):
     """To try it. Once for each person, also when the person has many owners"""
     allowance: Amount = 0
     """What everyone can use for free, again and again. It is used before the credits"""
-    allowance_period: Literal["day", "month"] = "day"
+    allowance_period: Period = "day"
+    """A week begins on Monday"""
     owner_daily_limit: Amount | None = None
     """The most that one owner uses in a day, whatever it has"""
     project_daily_limit: Amount | None = None
@@ -87,7 +117,7 @@ class RulesOut(Rules):
     """Credits, of the whole project"""
 
 
-class OwnerRules(BaseModel):
+class OwnerRules(WithSession):
     """What is different for one owner, as with a plan. Empty for the one of everyone."""
 
     model_config = ConfigDict(extra="forbid", from_attributes=True)

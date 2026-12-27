@@ -1,8 +1,20 @@
 """Who has credits. What each person can see or change here is up to the project."""
 
-from fastapi import APIRouter, Query
+from typing import Annotated
 
-from src.schemas.credit_schema import EntryOut, GiftIn, OwnerIn, OwnerOut, Search
+from fastapi import APIRouter, Path, Query
+
+from src.schemas.credit_schema import (
+    EntryOut,
+    GiftIn,
+    GrantIn,
+    OwnerIn,
+    OwnerOut,
+    PersonOut,
+    RevokeIn,
+    Search,
+    SpendingIn,
+)
 from src.schemas.project_schema import OwnerDay, OwnerRow
 from src.schemas.rules import Name, OwnerRules, OwnerRulesIn
 from src.services.rules_service import RulesService
@@ -35,10 +47,22 @@ async def find(credits: Credits, query: Search) -> list[OwnerOut]:
 
 @router.get("/{owner}")
 async def get_owner(
-    credits: Credits, owner: OwnerId, person: Name | None = Query(None)
+    credits: Credits,
+    owner: OwnerId,
+    person: Name | None = Query(None),
+    by: Name | None = Query(None),
 ) -> OwnerOut:
-    """What it can use. The first time, it gets its first credits."""
-    return await credits.owner(OwnerIn(id=owner, person=person))
+    """
+    What it can use. The first time, it gets its first credits. The session is the one of
+    `by`, who is looking.
+    """
+    return await credits.owner(OwnerIn(id=owner, person=person), by)
+
+
+@router.get("/{owner}/people")
+async def get_people(credits: Credits, owner: OwnerId) -> list[PersonOut]:
+    """How much of the allowance that is running each person used, the most first."""
+    return await credits.people(owner)
 
 
 @router.get("/{owner}/history")
@@ -68,10 +92,41 @@ async def give(credits: Credits, owner: OwnerId, gift: GiftIn) -> None:
     await credits.give(owner, gift.amount, gift.given_by)
 
 
+@router.post("/{owner}/grants", status_code=204)
+async def grant(credits: Credits, owner: OwnerId, new: GrantIn) -> None:
+    """Gives credits that end on a date. Can be repeated with the same reference."""
+    await credits.grant(owner, new)
+
+
+@router.post("/{owner}/grants/{reference}/revoke", status_code=204)
+async def revoke(
+    credits: Credits,
+    owner: OwnerId,
+    reference: Annotated[Name, Path()],
+    of: RevokeIn,
+) -> None:
+    """Takes back what is left of them. Can be repeated."""
+    await credits.revoke(owner, reference, of.revoked_by)
+
+
+@router.put("/{owner}/spending", status_code=204)
+async def change_spending(
+    project: CurrentProject, owner: OwnerId, new: SpendingIn
+) -> None:
+    """If its credits are used when the allowance ends, and how many in a month."""
+    await RulesService.change_spending(project, owner, new)
+
+
 @router.put("/{owner}/rules", status_code=204)
 async def change_rules(
     project: CurrentProject, owner: OwnerId, new: OwnerRulesIn
 ) -> None:
-    """What is different for this owner. Replaces all that was there."""
+    """
+    What is different for this owner. Replaces all that was there, but the
+    `session_allowance` of who doesn't say it.
+    """
     rules = OwnerRules(**new.model_dump(exclude={"changed_by"}))
+    if "session_allowance" not in new.model_fields_set:
+        now = (await RulesService.of_owners(project, [owner])).get(owner, rules)
+        rules = rules.model_copy(update={"session_allowance": now.session_allowance})
     await RulesService.change_owner(project, owner, rules, new.changed_by)
