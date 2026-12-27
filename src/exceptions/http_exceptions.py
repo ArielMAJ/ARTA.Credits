@@ -26,13 +26,15 @@ class Refused(HTTPException):
 
 
 class NotEnoughCreditsException(Refused):
-    def __init__(self, price: int, resets_at: datetime | None = None):
+    def __init__(self, price: int, limit: str, resets_at: datetime | None = None):
         super().__init__(
             status.HTTP_402_PAYMENT_REQUIRED,
             "NO_CREDITS",
             "There aren't enough credits for this",
             price=price,
-            # When there is an allowance to wait for
+            # What ended: the `session` of the person, or the `allowance` of all
+            limit=limit,
+            # When waiting is enough
             resets_at=resets_at.isoformat() if resets_at else None,
         )
 

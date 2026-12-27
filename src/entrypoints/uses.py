@@ -20,7 +20,7 @@ async def use(credits: Credits, reference: Reference, new: UseIn) -> OwnerOut:
     Takes what the action costs. Call before doing it. Fails with 402 without credits, 429
     when a limit of the day was reached, and 409 if this was already charged.
     """
-    return await credits.use(new.owner, new.action, reference)
+    return await credits.use(new.owner, new.action, reference, new.by)
 
 
 @router.post("/{reference}/refund", status_code=204)
