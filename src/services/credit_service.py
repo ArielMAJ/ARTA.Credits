@@ -705,7 +705,14 @@ def _describe(
 ) -> OwnerOut:
     credits, used_allowance, used_today, person, spent = sums
     allowance = rules.allowance if own.allowance is None else own.allowance
-    limit = rules.owner_daily_limit if own.daily_limit is None else own.daily_limit
+    session = own.session_allowance
+    if session is None:
+        session = rules.session_allowance
+    limit = own.daily_limit
+    if limit is None and session is None:
+        # With sessions, these and the allowance are the limits that people see. Another
+        # one would stop who still has a part of them, or who bought credits
+        limit = rules.owner_daily_limit
     return OwnerOut(
         id=id,
         person=person,
