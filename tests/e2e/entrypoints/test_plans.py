@@ -404,3 +404,27 @@ async def test_grants_are_of_each_project(plans):
     assert (await other.revoke("bonus")).status_code == 404
     assert (await other.has())["grants"] == []
     assert await one.left() == {"bonus": 5}
+
+
+async def test_the_day_does_not_end_before_the_session(plans):
+    """Who sees that a part of the session is left can use it, and what they bought."""
+    one = plans(starting_credits=3, session_allowance=4, allowance=10)
+    path = "/owners/ana/rules"
+    await one.ask("PUT", "/rules", **DAILY, changed_by="admin")
+    assert (await one.of("bia"))["daily_limit"] is None
+    assert codes([await one.use("bia") for _ in range(8)]) == {
+        "OK": 7,
+        "NO_CREDITS": 1,
+    }
+    # The one that was chosen for this owner still counts
+    await one.ask("PUT", path, daily_limit=7, changed_by="admin")
+    assert codes([await one.use("leo")]) == {"OWNER_DAILY_LIMIT": 1}
+
+
+DAILY = {
+    "starting_credits": 3,
+    "session_allowance": 4,
+    "allowance": 10,
+    "allowance_period": "week",
+    "owner_daily_limit": 1,
+}

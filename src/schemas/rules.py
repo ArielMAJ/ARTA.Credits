@@ -92,7 +92,7 @@ class Rules(WithSession):
     allowance_period: Period = "day"
     """A week begins on Monday"""
     owner_daily_limit: Amount | None = None
-    """The most that one owner uses in a day, whatever it has"""
+    """The most that one owner uses in a day, whatever it has. Only without sessions"""
     project_daily_limit: Amount | None = None
     """The same for the whole project, to protect what it pays"""
     prices: Annotated[
