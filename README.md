@@ -15,7 +15,7 @@ For the whole project, with `PUT /rules`:
 | `starting_credits` | To try it. Once for each person, also when the person has many owners |
 | `allowance`, `allowance_period` | What everyone can use for free each `day`, `week` (from Monday) or `month`. It comes back by itself, doesn't add up, and is used before the credits |
 | `session_allowance` | Optional. The most of the allowance that one person of an owner uses in 5 hours, counted from the first use, so that nobody spends alone what is of all. After it, credits pay |
-| `owner_daily_limit` | The most that one owner uses in a day, whatever it has |
+| `owner_daily_limit` | The most that one owner uses in a day, whatever it has. Not for who has a `session_allowance`, where the session and the allowance are already the limits, and the credits are of who bought them |
 | `project_daily_limit` | The same for everyone together, to protect what the project pays |
 | `prices` | How many credits each action costs, as `{"photo": 2}`. One when it isn't there |
 | `metered` | Optional. A credit becomes a cent of `currency`, and the price of a use follows what it cost: `minimum` plus `times` its cost, with a dollar at `rate`, rounded up to a multiple of `step` and never above `most`. The price of the action is then only what is taken before |
